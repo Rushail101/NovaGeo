@@ -56,6 +56,19 @@ The ops app's `finance-link` function uses the service key, so it keeps working 
 - **Tax Settings** (admin): GSTIN, TAN, bank details, invoice prefix and terms, and which compliances apply.
 - **Suppliers** now hold GSTIN, PAN, payee type, usual TDS nature and MSME number.
 
+## Contractor accounts (Vendor Projects › Contractor Accounts)
+One running account per contractor across all his jobs. It adds up:
+- **Paid to him**: every bank payment, expense or partner-cash payment under his name, whether or not it was
+  linked to a job (unlinked ones are marked "not on a job" so you can tidy them up later).
+- **On his behalf**: money paid to someone else for him (the "deduct a payment made to someone else" entries,
+  and payments to other parties linked to his jobs).
+- **By lender**: loans paid straight to him (Loans › Paid to vendor), whether or not tied to a job.
+Each payment is counted once, even if it is split across two of his jobs. The statement shows a running total, can
+be filtered by type and date, and downloads as Excel or PDF. **+ Paid someone on his behalf** records a new one.
+The balance (job value minus everything paid) shows only when every job has a value. Payees with a similar
+but different name (e.g. "Ravi Const" vs "Ravi Constructions") are listed as *not counted*; rename the bank label
+to his exact name to include them. No database change is needed for this screen.
+
 ## Other fixes
 - "Today" used UTC, so between midnight and 5:30 am it gave yesterday's date. Now uses India time.
 - Pop-up alerts replaced by small notices; failed database loads now show a message instead of failing silently.

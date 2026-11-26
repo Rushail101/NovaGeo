@@ -12,6 +12,7 @@ import { SalesInvoicesView, CustomersView } from "./sales.jsx";
 import { GstView } from "./gst.jsx";
 import { TdsView } from "./tds.jsx";
 import { ComplianceCalendarView, TaxSettingsView, SuppliersFullView, DueSoonPanel } from "./compliance.jsx";
+import { contractorAccount, contractorList, normName } from "./contractorAccount.js";
 import { fmt, fmtMT, today, notify, BadgeComponent, StatCard, FG, Modal, EmptyState, SearchBar, RowActions, exportRowsToExcel } from "./ui.jsx";
 
 // ── Loans database layer (inlined so the app builds without a separate file) ──
@@ -617,6 +618,7 @@ export default function App() {
                 projectPayments={projectPayments} setProjectPayments={setProjectPayments}
                 partnerCashbook={partnerCashbook} setPartnerCashbook={setPartnerCashbook}
                 setExpenses={setExpenses} setCapitalItems={setCapitalItems}
+                loanEntries={loanEntries}
                 status={vpStatus}
               />
             )}
@@ -3023,7 +3025,7 @@ function paymentSourceKey(p) {
   return null;
 }
 
-function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, suppliers, projects, setProjects, projectPayments, setProjectPayments, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, status }) {
+function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, suppliers, projects, setProjects, projectPayments, setProjectPayments, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, loanEntries, status }) {
   const [tab, setTab] = useState("projects");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("open"); // open | all | <status id>
@@ -3327,6 +3329,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
         <div className="pill-tabs" style={{ marginBottom: 0 }}>
           <button className={`pill-tab ${tab === "projects" ? "active" : ""}`} onClick={() => setTab("projects")}>Projects ({openProjects.length} open)</button>
+          <button className={`pill-tab ${tab === "accounts" ? "active" : ""}`} onClick={() => setTab("accounts")}>Contractor Accounts</button>
           <button className={`pill-tab ${tab === "unassigned" ? "active" : ""}`} onClick={() => setTab("unassigned")}>Unassigned Payments</button>
         </div>
         <button className="btn btn-primary" disabled={!ready} onClick={openAdd}>+ New Vendor Project</button>
@@ -3357,7 +3360,12 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
         <StatCard label="Balance Due" value={fmt(totalDue)} color="amber" sub="On projects with a contract value" />
       </div>
 
-      {tab === "projects" ? (
+      {tab === "accounts" ? (
+        <ContractorAccountsTab
+          projects={summarized} payments={projectPayments} poolItems={poolItems} loanEntries={loanEntries || []}
+          onBehalf={p => setDeductFor(p)} onNewProject={name => { setEditingId(null); setF({ ...blank, vendorName: name }); setFormOpen(true); }}
+        />
+      ) : tab === "projects" ? (
         <div>
           <div className="filter-bar">
             <SearchBar value={search} onChange={setSearch} placeholder="Search vendor, project or PO number…" />
@@ -3607,6 +3615,187 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
           </Modal>
         );
       })()}
+    </div>
+  );
+}
+
+// ── Contractor accounts: one running account per contractor, across all his jobs ─────────────
+// Adds up money paid to him directly, money paid to other people on his behalf, and lender
+// payments made to him, against the value of his jobs. See contractorAccount.js for the rules.
+const LINE_TYPES = {
+  direct: { label: "Paid to him", badge: "green" },
+  behalf: { label: "On his behalf", badge: "amber" },
+  lender: { label: "By lender", badge: "purple" },
+  manual: { label: "Manual", badge: "blue" },
+};
+
+function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onBehalf, onNewProject }) {
+  const [sel, setSel] = useState(null);
+  const [search, setSearch] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [pickFor, setPickFor] = useState(false);
+  const data = { projects, payments, poolItems, loanEntries };
+  const list = useMemo(() => contractorList(data), [projects, payments, poolItems, loanEntries]);
+  const shown = list.filter(c => !search || c.name.toLowerCase().includes(search.toLowerCase()));
+  const acc = useMemo(() => (sel ? contractorAccount(sel, data) : null), [sel, projects, payments, poolItems, loanEntries]);
+
+  // Payees in the ledgers whose name looks like his but isn't an exact match (so they are NOT counted)
+  const nearMisses = useMemo(() => {
+    if (!acc) return [];
+    const first = normName(acc.name).split(" ")[0];
+    if (!first || first.length < 3) return [];
+    const m = {};
+    poolItems.forEach(x => {
+      const n = normName(x.vendor);
+      if (!n || n === normName(acc.name) || !n.includes(first)) return;
+      if (!m[n]) m[n] = { name: x.vendor, total: 0, count: 0 };
+      m[n].total += x.amount; m[n].count++;
+    });
+    return Object.values(m);
+  }, [acc, poolItems]);
+
+  if (!list.length) return (
+    <div className="config-card" style={{ textAlign: "center", padding: 32 }}>
+      <EmptyState icon="📒" message="No contractors yet" sub="Create a vendor project for the contractor first; his account then collects every payment made to him or on his behalf." />
+    </div>
+  );
+
+  if (!acc) {
+    const tot = k => shown.reduce((s, c) => s + c[k], 0);
+    return (
+      <div className="table-wrap">
+        <div className="table-toolbar">
+          <h3>Contractor accounts <span className="mono" style={{ color: "var(--text3)" }}>· click a name for his full statement</span></h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <SearchBar value={search} onChange={setSearch} placeholder="Search contractor…" style={{ minWidth: 200 }} />
+            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("contractor_accounts", shown.map(c => ({ Contractor: c.name, Jobs: c.projects.length, "Job value": c.work, "Paid to him": c.direct, "Paid on his behalf": c.behalf, "Paid by lenders": c.lender, Other: c.manual, "Total in his account": c.paid, Balance: c.balance ?? "Not all jobs valued" })))}>⬇ Export Excel</button>
+          </div>
+        </div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>Contractor</th><th className="r">Job value</th><th className="r">Paid to him</th><th className="r">On his behalf</th><th className="r">By lenders / other</th><th className="r">Total in his account</th><th className="r">Balance</th></tr></thead>
+          <tbody>
+            {shown.map(c => (
+              <tr key={c.name} style={{ cursor: "pointer" }} onClick={() => { setSel(c.name); setTypeFilter(""); setFrom(""); setTo(""); }}>
+                <td><strong>{c.name}</strong><div style={{ color: "var(--text3)", fontSize: 11 }}>{c.projects.length} job{c.projects.length > 1 ? "s" : ""}{c.openEnded ? ` · ${c.openEnded} without a value` : ""}</div></td>
+                <td className="r mono">{c.work ? fmt(c.work) : "—"}</td>
+                <td className="r mono">{fmt(c.direct)}</td>
+                <td className="r mono" style={{ color: c.behalf ? "var(--amber)" : "var(--text3)" }}>{fmt(c.behalf)}</td>
+                <td className="r mono" style={{ color: "var(--text3)" }}>{fmt(c.lender + c.manual)}</td>
+                <td className="r mono" style={{ fontWeight: 800 }}>{fmt(c.paid)}</td>
+                <td className="r mono">{c.balance == null ? <span style={{ color: "var(--text3)" }} title="Set a value on every job to see the balance">—</span> : c.balance >= 0 ? <span className="due-badge">DUE {fmt(c.balance)}</span> : <span className="badge badge-red">OVERPAID {fmt(-c.balance)}</span>}</td>
+              </tr>
+            ))}
+            <tr style={{ borderTop: "2px solid var(--border2)" }}>
+              <td><strong>Total</strong></td>
+              <td className="r mono"><strong>{fmt(tot("work"))}</strong></td><td className="r mono"><strong>{fmt(tot("direct"))}</strong></td>
+              <td className="r mono"><strong>{fmt(tot("behalf"))}</strong></td><td className="r mono"><strong>{fmt(tot("lender") + tot("manual"))}</strong></td>
+              <td className="r mono"><strong>{fmt(tot("paid"))}</strong></td><td></td>
+            </tr>
+          </tbody>
+        </table></div>
+      </div>
+    );
+  }
+
+  const lines = acc.lines.filter(l => (!typeFilter || l.type === typeFilter) && (!from || (l.date || "") >= from) && (!to || (l.date || "") <= to));
+  const filtered = typeFilter || from || to;
+  const openProjects = acc.projects.filter(p => p.status !== "completed" && p.status !== "cancelled");
+
+  function exportPdf() {
+    exportStatementPDF({
+      title: `Contractor Account: ${acc.name}`,
+      subtitle: `Paid to him ${fmt(acc.direct)} + on his behalf ${fmt(acc.behalf)}${acc.lender + acc.manual > EPS ? ` + lenders/other ${fmt(acc.lender + acc.manual)}` : ""} · ${acc.projects.length} job(s)${filtered ? " · filtered view" : ""}`,
+      summary: [
+        { label: "Job value", value: acc.work ? fmt(acc.work) : "Open-ended", color: [90, 160, 220] },
+        { label: "Total paid", value: fmt(acc.paid), color: [70, 180, 100] },
+        { label: "On his behalf", value: fmt(acc.behalf), color: [220, 150, 30] },
+        { label: acc.balance == null || acc.balance >= 0 ? "Balance due" : "Overpaid", value: acc.balance == null ? "Not all jobs valued" : fmt(Math.abs(acc.balance)), color: acc.balance == null || acc.balance >= 0 ? [220, 150, 30] : [210, 60, 60] },
+      ],
+      columns: [
+        { key: "date", label: "Date" }, { key: "type", label: "Type" }, { key: "party", label: "Paid to / by" },
+        { key: "particulars", label: "Particulars" }, { key: "project", label: "Job" },
+        { key: "amount", label: "Amount", align: "right" }, { key: "running", label: "Running total", align: "right" },
+      ],
+      rows: lines.map(l => ({ date: l.date || "", type: LINE_TYPES[l.type].label, party: l.party || "", particulars: [l.via, l.particulars].filter(Boolean).join(" · "), project: l.project || "Not on a job", amount: fmt(l.amount), running: fmt(l.running) })),
+      fileName: `${acc.name.replace(/[^\w]+/g, "_")}_account.pdf`,
+    });
+  }
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: 10, marginBottom: 14 }}>
+        <div>
+          <button className="btn btn-ghost btn-sm" onClick={() => setSel(null)}>← All contractors</button>
+          <div style={{ fontSize: 20, fontWeight: 800, marginTop: 8 }}>{acc.name}</div>
+          <div style={{ color: "var(--text3)", fontSize: 12 }}>{acc.projects.map(p => `${p.projectNo || ""} ${p.title}`.trim()).join(" · ")}</div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="btn btn-primary btn-sm" onClick={() => (acc.projects.length === 1 ? onBehalf(acc.projects[0]) : setPickFor(true))}>+ Paid someone on his behalf</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => onNewProject(acc.name)}>+ New job for him</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel(`${acc.name}_account`, lines.map(l => ({ Date: l.date, Type: LINE_TYPES[l.type].label, "Paid to / by": l.party, Via: l.via, Particulars: l.particulars, Job: l.project || "Not on a job", Amount: l.amount, "Running total": l.running })))}>⬇ Excel</button>
+          <button className="btn btn-ghost btn-sm" onClick={exportPdf}>📄 Statement PDF</button>
+        </div>
+      </div>
+
+      <div className="stats-grid">
+        <StatCard label="Job value" value={acc.work ? fmt(acc.work) : "Open-ended"} color="blue" sub={acc.openEnded ? `${acc.openEnded} job(s) have no value set` : `${acc.projects.length} job(s)`} />
+        <StatCard label="Total in his account" value={fmt(acc.paid)} color="accent" sub={`${fmt(acc.direct)} to him · ${fmt(acc.behalf)} on his behalf${acc.lender + acc.manual > EPS ? ` · ${fmt(acc.lender + acc.manual)} lenders/other` : ""}`} />
+        <StatCard label={acc.balance == null || acc.balance >= 0 ? "Balance due to him" : "Paid over job value"} value={acc.balance == null ? "—" : fmt(Math.abs(acc.balance))} color={acc.balance == null ? "blue" : acc.balance >= 0 ? "amber" : "red"}
+          sub={acc.balance == null ? `Set a value on ${acc.openEnded ? acc.projects.filter(p => !p.hasValue).map(p => p.projectNo || p.title).join(", ") : "his jobs"} to see the balance` : "Job value minus everything paid"} />
+        <StatCard label="Paid to him, not on a job" value={fmt(acc.notOnProject)} color={acc.notOnProject > EPS ? "amber" : "green"} sub="Counted here; link them to a job in Unassigned Payments" />
+      </div>
+
+      {nearMisses.length > 0 && (
+        <div className="callout callout-amber">
+          <b>Similar names not counted:</b> {nearMisses.map(n => `${n.name} (${n.count} payment${n.count > 1 ? "s" : ""}, ${fmt(n.total)})`).join(" · ")}.
+          If these are also him, rename them to <b>{acc.name}</b> on the Bank Statement (counterparty label) or in the expense, and they'll be added here.
+        </div>
+      )}
+
+      <div className="table-wrap">
+        <div className="table-toolbar">
+          <h3>Statement <span className="mono" style={{ color: "var(--text3)" }}>· {lines.length} entries{filtered ? ` · ${fmt(lines.reduce((s, l) => s + l.amount, 0))} in view` : ""}</span></h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <select className="inline-select" value={typeFilter} onChange={e => setTypeFilter(e.target.value)}>
+              <option value="">All entries</option>{Object.entries(LINE_TYPES).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            <input type="date" className="inline-select" value={from} onChange={e => setFrom(e.target.value)} title="From" />
+            <input type="date" className="inline-select" value={to} onChange={e => setTo(e.target.value)} title="To" />
+            {filtered && <button className="btn btn-ghost btn-sm" onClick={() => { setTypeFilter(""); setFrom(""); setTo(""); }}>Clear</button>}
+          </div>
+        </div>
+        {!lines.length ? <EmptyState icon="📒" message="No payments yet" sub="Payments to him appear automatically once the bank label or expense uses his name." /> : (
+          <div className="table-scroll"><table>
+            <thead><tr><th>Date</th><th>Type</th><th>Paid to / by</th><th>Particulars</th><th>Job</th><th className="r">Amount</th><th className="r">Running total</th></tr></thead>
+            <tbody>{lines.map(l => (
+              <tr key={l.id}>
+                <td className="mono" style={{ fontSize: 11.5 }}>{l.date || "—"}</td>
+                <td><BadgeComponent type={LINE_TYPES[l.type].badge}>{LINE_TYPES[l.type].label}</BadgeComponent></td>
+                <td style={{ fontSize: 12 }}>{l.party}<div style={{ color: "var(--text3)", fontSize: 10.5 }}>{l.via}</div></td>
+                <td style={{ fontSize: 12, color: "var(--text2)", maxWidth: 300, whiteSpace: "normal" }}>{l.particulars || "—"}</td>
+                <td className="mono" style={{ fontSize: 11 }}>{l.project || <span style={{ color: "var(--amber)" }}>not on a job</span>}</td>
+                <td className="r mono" style={{ fontWeight: 700 }}>{fmt(l.amount)}</td>
+                <td className="r mono" style={{ color: "var(--text3)" }}>{fmt(l.running)}</td>
+              </tr>
+            ))}</tbody>
+          </table></div>
+        )}
+      </div>
+
+      {pickFor && (
+        <Modal title={`Which job was this for? (${acc.name})`} onClose={() => setPickFor(false)}>
+          <p style={{ fontSize: 12, color: "var(--text3)", marginBottom: 12 }}>The payment is added to his account either way; picking the job also lowers that job's balance.</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {(openProjects.length ? openProjects : acc.projects).map(p => (
+              <button key={p.id} className="btn btn-ghost" style={{ justifyContent: "space-between" }} onClick={() => { setPickFor(false); onBehalf(p); }}>
+                <span>{p.projectNo} · {p.title}</span><span className="mono" style={{ color: "var(--text3)" }}>{p.hasValue ? `due ${fmt(p.due)}` : "open-ended"}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

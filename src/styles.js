@@ -286,7 +286,7 @@ td.num,th.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabu
 export const MODULE_CSS = `
 .modal-overlay{z-index:600 !important}
 @media (max-width:600px){.stats-grid{grid-template-columns:1fr 1fr !important;gap:10px !important}.stat-val{font-size:20px !important}}
-.user-chip{flex-wrap:wrap}.user-chip .btn{padding:4px 8px;font-size:11px;flex:1;justify-content:center}.user-chip>div:nth-child(2){flex-basis:calc(100% - 40px)}
+.user-chip{flex-wrap:wrap}.user-chip .btn{padding:4px 8px;font-size:11px;flex:1 1 40%;justify-content:center}.user-chip>div:nth-child(2){flex:1 1 calc(100% - 40px)}
 .modal-xl{max-width:1080px}
 .form-row.cols-4{grid-template-columns:repeat(4,1fr)}
 .check{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);cursor:pointer}
