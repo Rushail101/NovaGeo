@@ -1,11 +1,21 @@
 // src/db.js — Complete Supabase Query & Automation Layer
 import { supabase } from './supabase.js';
+import { fetchAll } from './fetchAll.js';
+import { nextMonthStart } from './dates.js';
 
 // ── Generic helpers ────────────────────────────────────────────────────────────
 async function q(fn) {
   const { data, error } = await fn;
   if (error) throw error;
   return data || [];
+}
+
+const qAll = make => q(fetchAll(make));
+
+// For deletes and other writes where only failure matters
+async function must(fn) {
+  const { error } = await fn;
+  if (error) throw error;
 }
 
 async function q1(fn) {
@@ -20,14 +30,14 @@ export async function loadAll() {
     suppliers, purchases, expenses, capitalItems,
     bankBatches, bankTxns, bankLabels, partnerCashbook,
   ] = await Promise.all([
-    q(supabase.from('suppliers').select('*').order('name')),
-    q(supabase.from('purchases').select('*, suppliers(name)').order('p_date', { ascending: false })),
-    q(supabase.from('expenses').select('*').order('e_date', { ascending: false })),
-    q(supabase.from('capital_items').select('*').order('c_date', { ascending: false })),
-    q(supabase.from('bank_import_batches').select('*').order('imported_at', { ascending: false })),
-    q(supabase.from('bank_txns').select('*').order('txn_date', { ascending: false })),
-    q(supabase.from('bank_labels').select('*')),
-    q(supabase.from('partner_cashbook').select('*').order('entry_date', { ascending: false })),
+    qAll(() => supabase.from('suppliers').select('*').order('name').order('id')),
+    qAll(() => supabase.from('purchases').select('*, suppliers(name)').order('p_date', { ascending: false }).order('id')),
+    qAll(() => supabase.from('expenses').select('*').order('e_date', { ascending: false }).order('id')),
+    qAll(() => supabase.from('capital_items').select('*').order('c_date', { ascending: false }).order('id')),
+    qAll(() => supabase.from('bank_import_batches').select('*').order('imported_at', { ascending: false }).order('id')),
+    qAll(() => supabase.from('bank_txns').select('*').order('txn_date', { ascending: false }).order('id')),
+    qAll(() => supabase.from('bank_labels').select('*').order('group_key')),
+    qAll(() => supabase.from('partner_cashbook').select('*').order('entry_date', { ascending: false }).order('id')),
   ]);
 
   const appSuppliers = suppliers.map(s => ({
@@ -125,7 +135,7 @@ export async function saveSupplier(data, id) {
                  : await q1(supabase.from('suppliers').insert(row).select().single());
   return { id: res.id, name: res.name, contact: res.contact, phone: res.phone, address: res.address };
 }
-export async function deleteSupplier(id) { await supabase.from('suppliers').delete().eq('id', id); }
+export async function deleteSupplier(id) { await must(supabase.from('suppliers').delete().eq('id', id)); }
 
 // ── COMMERCIAL SUB-LEDGERS ───────────────────────────────────────────────────
 export async function savePurchase(data) {
@@ -151,7 +161,7 @@ export async function savePurchase(data) {
     bankTxnId: p.bank_txn_id,
   };
 }
-export async function deletePurchase(id) { await supabase.from('purchases').delete().eq('id', id); }
+export async function deletePurchase(id) { await must(supabase.from('purchases').delete().eq('id', id)); }
 
 export async function saveExpense(data) {
   const row = {
@@ -173,14 +183,16 @@ export async function saveExpense(data) {
     bankTxnId: e.bank_txn_id,
   };
 }
-export async function deleteExpense(id) { await supabase.from('expenses').delete().eq('id', id); }
+export async function deleteExpense(id) { await must(supabase.from('expenses').delete().eq('id', id)); }
 
 export async function saveMonthlyOpsCosts(ym, catAmounts) {
-  await supabase.from('expenses')
+  // Up to (not including) the 1st of next month: `${ym}-31` is not a real date in shorter months,
+  // so the old rows were never removed and the month was counted twice.
+  await must(supabase.from('expenses')
     .delete()
     .eq('ops_auto', true)
     .gte('e_date', `${ym}-01`)
-    .lte('e_date', `${ym}-31`);
+    .lt('e_date', nextMonthStart(ym)));
 
   const rows = Object.entries(catAmounts)
     .filter(([, amt]) => +amt > 0)
@@ -223,7 +235,7 @@ export async function saveCapitalItem(data) {
     bankTxnId: c.bank_txn_id,
   };
 }
-export async function deleteCapitalItem(id) { await supabase.from('capital_items').delete().eq('id', id); }
+export async function deleteCapitalItem(id) { await must(supabase.from('capital_items').delete().eq('id', id)); }
 
 // ── PARTNER CASHBOOK & CURRENT ACCOUNT ─────────────────────────────────────────
 export async function savePartnerCashbookEntry(data) {
@@ -314,8 +326,8 @@ export async function importBankBatch(filename, txns) {
 
   const uniqueKeys = [...new Set(txns.map(t => t.key))];
   if (uniqueKeys.length) {
-    await supabase.from('bank_labels')
-      .upsert(uniqueKeys.map(k => ({ group_key: k })), { onConflict: 'group_key', ignoreDuplicates: true });
+    await must(supabase.from('bank_labels')
+      .upsert(uniqueKeys.map(k => ({ group_key: k })), { onConflict: 'group_key', ignoreDuplicates: true }));
   }
 
   const rows = txns.map(t => ({
@@ -342,8 +354,8 @@ export async function importBankBatch(filename, txns) {
 }
 
 export async function deleteBankBatch(batchId) {
-  await supabase.from('bank_txns').delete().eq('batch_id', batchId);
-  await supabase.from('bank_import_batches').delete().eq('id', batchId);
+  await must(supabase.from('bank_txns').delete().eq('batch_id', batchId));
+  await must(supabase.from('bank_import_batches').delete().eq('id', batchId));
 }
 
 export async function updateBankLabel(groupKey, patch) {
@@ -426,8 +438,8 @@ const mapCapProject = (p, pays = []) => {
 };
 export async function loadCapitalProjects() {
   const [ps, pays] = await Promise.all([
-    q(supabase.from('capital_projects').select('*').order('p_date', { ascending: false })),
-    q(supabase.from('capital_project_payments').select('*').order('pay_date', { ascending: false })),
+    qAll(() => supabase.from('capital_projects').select('*').order('p_date', { ascending: false }).order('id')),
+    qAll(() => supabase.from('capital_project_payments').select('*').order('pay_date', { ascending: false }).order('id')),
   ]);
   return ps.map(p => mapCapProject(p, pays));
 }

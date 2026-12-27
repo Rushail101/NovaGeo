@@ -1,5 +1,6 @@
 // Data layer for GST, TDS and the compliance calendar (tables from supabase/002_compliance.sql).
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./fetchAll.js";
 
 async function run(p) {
   const { data, error } = await p;
@@ -26,7 +27,7 @@ export async function saveSettings(data) {
 }
 
 // ── Customers ─────────────────────────────────────────────────────────────────
-export const loadCustomers = () => run(supabase.from("customers").select("*").order("name"));
+export const loadCustomers = () => run(fetchAll(() => supabase.from("customers").select("*").order("name").order("id")));
 export async function saveCustomer(c) {
   const row = {
     name: c.name.trim(), gstin: (c.gstin || "").trim().toUpperCase() || null, pan: (c.pan || "").trim().toUpperCase() || null,
@@ -41,7 +42,7 @@ export async function saveCustomer(c) {
 export const deleteCustomer = id => run(supabase.from("customers").delete().eq("id", id));
 
 // ── Suppliers (full tax details) ──────────────────────────────────────────────
-export const loadSuppliersFull = () => run(supabase.from("suppliers").select("*").order("name"));
+export const loadSuppliersFull = () => run(fetchAll(() => supabase.from("suppliers").select("*").order("name").order("id")));
 export async function saveSupplierFull(s) {
   const row = {
     name: s.name.trim(), contact: s.contact || null, phone: s.phone || null, address: s.address || null, email: s.email || null,
@@ -56,8 +57,8 @@ export async function saveSupplierFull(s) {
 }
 
 // ── Sales invoices ────────────────────────────────────────────────────────────
-export const loadInvoices = () => run(supabase.from("sales_invoices").select("*").order("invoice_date", { ascending: false }).order("id", { ascending: false }));
-export const loadReceipts = () => run(supabase.from("invoice_receipts").select("*").order("receipt_date", { ascending: false }));
+export const loadInvoices = () => run(fetchAll(() => supabase.from("sales_invoices").select("*").order("invoice_date", { ascending: false }).order("id", { ascending: false })));
+export const loadReceipts = () => run(fetchAll(() => supabase.from("invoice_receipts").select("*").order("receipt_date", { ascending: false }).order("id")));
 export async function nextDocNo(docType, date) {
   return run(supabase.rpc("next_sales_doc_no", { p_doc_type: docType, p_date: date }));
 }
@@ -73,7 +74,7 @@ export const saveReceipt = r => run(supabase.from("invoice_receipts").insert(r).
 export const deleteReceipt = id => run(supabase.from("invoice_receipts").delete().eq("id", id));
 
 // ── ITC register ──────────────────────────────────────────────────────────────
-export const loadInward = () => run(supabase.from("gst_inward").select("*").order("bill_date", { ascending: false }));
+export const loadInward = () => run(fetchAll(() => supabase.from("gst_inward").select("*").order("bill_date", { ascending: false }).order("id")));
 export async function saveInward(r) {
   const { id, ...row } = r;
   return id
@@ -86,7 +87,7 @@ export const deleteInward = id => run(supabase.from("gst_inward").delete().eq("i
 // ── TDS ───────────────────────────────────────────────────────────────────────
 export const loadTdsSections = () => run(supabase.from("tds_sections").select("*").order("sort"));
 export const saveTdsSection = s => run(supabase.from("tds_sections").upsert(s).select().single());
-export const loadTds = () => run(supabase.from("tds_entries").select("*").order("deducted_on", { ascending: false }).order("id", { ascending: false }));
+export const loadTds = () => run(fetchAll(() => supabase.from("tds_entries").select("*").order("deducted_on", { ascending: false }).order("id", { ascending: false })));
 export async function saveTds(t) {
   const { id, ...row } = t;
   return id
@@ -97,7 +98,7 @@ export const markTdsDeposited = (ids, ch) => run(supabase.from("tds_entries").up
 export const deleteTds = id => run(supabase.from("tds_entries").delete().eq("id", id));
 
 // ── Compliance calendar ───────────────────────────────────────────────────────
-export const loadFilings = () => run(supabase.from("compliance_filings").select("*"));
+export const loadFilings = () => run(fetchAll(() => supabase.from("compliance_filings").select("*").order("key")));
 export const saveFiling = f => run(supabase.from("compliance_filings").upsert({ ...f, updated_at: new Date().toISOString() }).select().single());
 export const deleteFiling = key => run(supabase.from("compliance_filings").delete().eq("key", key));
 export const loadTasks = () => run(supabase.from("compliance_tasks").select("*").order("title"));

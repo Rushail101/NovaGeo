@@ -5,6 +5,7 @@ import * as vpdb from "./vendorProjectsDb.js";
 import * as plannedDb from "./plannedExpensesDb.js";
 import PurchaseOrdersView from "./PurchaseOrders.jsx";
 import { supabase } from "./supabase.js";
+import { fetchAll } from "./fetchAll.js";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -40,8 +41,8 @@ const mapEntry = r => ({
 });
 
 async function loadLoans() {
-  const { data, error } = await supabase.from('loan_entries').select('*')
-    .order('entry_date', { ascending: false }).order('id', { ascending: false });
+  const { data, error } = await fetchAll(() => supabase.from('loan_entries').select('*')
+    .order('entry_date', { ascending: false }).order('id', { ascending: false }));
   if (error) return { entries: [], ready: false, error: error.message || String(error) };
   return { entries: (data || []).map(mapEntry), ready: true, error: '' };
 }
@@ -120,7 +121,7 @@ const attStore = {
 const useAttachments = () => useSyncExternalStore(attStore.subscribe, attStore.get);
 
 async function loadAttachments() {
-  const { data, error } = await supabase.from("attachments").select("*").order("created_at", { ascending: false });
+  const { data, error } = await fetchAll(() => supabase.from("attachments").select("*").order("created_at", { ascending: false }).order("id"));
   if (error) return { items: [], ready: false, error: error.message || String(error) };
   return { items: (data || []).map(mapAttachment), ready: true, error: "" };
 }
@@ -1588,7 +1589,8 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
       setBankBatches(bs => [res.batch, ...bs]);
       setBankTxns(txs => [...txs, ...res.txns]);
       setSheet(null);
-      notify(`Imported ${res.txns.length} transactions and synchronized with Supabase!`);
+      const skipped = parsed.length - res.txns.length;
+      notify(`Imported ${res.txns.length} transactions.` + (skipped > 0 ? ` ${skipped} skipped: same date, narration and amount as one already saved. If two were genuinely separate, check them against the bank balance.` : ""));
     } catch (err) { notify(err.message); }
   }
 

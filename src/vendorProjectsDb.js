@@ -1,6 +1,7 @@
 // src/vendorProjectsDb.js — Supabase layer for Vendor Projects.
 // Kept separate from db.js so it can be dropped into any version of the app.
 import { supabase } from './supabase.js';
+import { fetchAll } from './fetchAll.js';
 
 const mapProject = r => ({
   id: r.id, projectNo: r.project_no || '', vendorName: r.vendor_name || '',
@@ -37,9 +38,9 @@ async function one(query) {
 // the rest of the app keeps working and the tab can show a setup hint.
 export async function loadVendorProjects() {
   const [p, pay, est] = await Promise.all([
-    supabase.from('vendor_projects').select('*').order('id', { ascending: false }),
-    supabase.from('vendor_project_payments').select('*').order('pay_date', { ascending: false }).order('id', { ascending: false }),
-    supabase.from('vendor_project_estimates').select('*').order('id', { ascending: false }),
+    fetchAll(() => supabase.from('vendor_projects').select('*').order('id', { ascending: false })),
+    fetchAll(() => supabase.from('vendor_project_payments').select('*').order('pay_date', { ascending: false }).order('id', { ascending: false })),
+    fetchAll(() => supabase.from('vendor_project_estimates').select('*').order('id', { ascending: false })),
   ]);
   const error = p.error || pay.error;
   if (error) return { projects: [], payments: [], estimates: [], ready: false, estimatesReady: !est.error, error: error.message || String(error), estimatesError: est.error?.message || '' };
