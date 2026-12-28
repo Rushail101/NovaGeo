@@ -44,16 +44,7 @@ export async function loadAll() {
     id: s.id, name: s.name, contact: s.contact, phone: s.phone, address: s.address,
   }));
 
-  const appPurchases = purchases.map(p => ({
-    id: p.id, poNo: p.po_no, date: p.p_date,
-    supplierId: p.supplier_id, supplierName: p.suppliers?.name || '',
-    description: p.description || '', quantityMT: +p.quantity_mt,
-    ratePerMT: +p.rate_per_mt, gstPct: +p.gst_pct,
-    taxableAmount: +p.taxable_amount, gstAmount: +p.gst_amount,
-    totalAmount: +p.total_amount,
-    invoiceNo: p.invoice_no || '', remarks: p.remarks || '',
-    bankTxnId: p.bank_txn_id,
-  }));
+  const appPurchases = purchases.map(asPurchase);
 
   const appExpenses = expenses.map(e => ({
     id: e.id, expNo: e.exp_no, date: e.e_date,
@@ -138,6 +129,18 @@ export async function saveSupplier(data, id) {
 export async function deleteSupplier(id) { await must(supabase.from('suppliers').delete().eq('id', id)); }
 
 // ── COMMERCIAL SUB-LEDGERS ───────────────────────────────────────────────────
+function asPurchase(p) {
+  return {
+    id: p.id, poNo: p.po_no, date: p.p_date,
+    supplierId: p.supplier_id, supplierName: p.suppliers?.name || '',
+    description: p.description || '', quantityMT: +p.quantity_mt,
+    ratePerMT: +p.rate_per_mt, gstPct: +p.gst_pct,
+    taxableAmount: +p.taxable_amount, gstAmount: +p.gst_amount,
+    totalAmount: +p.total_amount, invoiceNo: p.invoice_no || '', remarks: p.remarks || '',
+    bankTxnId: p.bank_txn_id,
+    weightStatus: p.weight_status || '', weightCredit: +p.weight_credit || 0, weightNote: p.weight_note || '',
+  };
+}
 export async function savePurchase(data) {
   const taxable = (+data.quantityMT) * (+data.ratePerMT);
   const gstAmt  = taxable * (+data.gstPct) / 100;
@@ -152,15 +155,11 @@ export async function savePurchase(data) {
   };
   // An edit changes the saved purchase. It used to add a second one.
   const p = await q1((data.id ? supabase.from('purchases').update(row).eq('id', data.id) : supabase.from('purchases').insert(row)).select('*, suppliers(name)').single());
-  return {
-    id: p.id, poNo: p.po_no, date: p.p_date,
-    supplierId: p.supplier_id, supplierName: p.suppliers?.name || '',
-    description: p.description || '', quantityMT: +p.quantity_mt,
-    ratePerMT: +p.rate_per_mt, gstPct: +p.gst_pct,
-    taxableAmount: +p.taxable_amount, gstAmount: +p.gst_amount,
-    totalAmount: +p.total_amount, invoiceNo: p.invoice_no || '', remarks: p.remarks || '',
-    bankTxnId: p.bank_txn_id,
-  };
+  return asPurchase(p);
+}
+// What was agreed about a weight difference (Plant Link)
+export async function savePurchaseWeight(id, { status, credit, note }) {
+  return asPurchase(await q1(supabase.from('purchases').update({ weight_status: status, weight_credit: credit, weight_note: note }).eq('id', id).select('*, suppliers(name)').single()));
 }
 export async function deletePurchase(id) { await must(supabase.from('purchases').delete().eq('id', id)); }
 

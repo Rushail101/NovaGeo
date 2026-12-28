@@ -11,6 +11,7 @@ import { parseBankDate, toTable, cleanRef, cleanText, tableLines } from "./bankM
 import { ImportPreview, DoublesPanel, useDoubles } from "./BankImport.jsx";
 import { buildLedger, groupTxns, repeats, purchaseKey } from "./ledger.js";
 import { useStore } from "./finStore.js";
+import { usePlant, PlantLinkView, gapText } from "./PlantLink.jsx";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -398,6 +399,7 @@ const NAV = [
   { id:"vendorprojects", label:"Vendor Projects", icon:"🛠", group:"Commercial" },
   { id:"plannedexpenses", label:"Planned Expenses", icon:"🧮", group:"Commercial" },
   { id:"purchases", label:"Purchases", icon:"📥", group:"Commercial" },
+  { id:"plantlink", label:"Plant Link", icon:"⚖", group:"Commercial" },
   { id:"purchaseorders", label:"Purchase Orders", icon:"📄", group:"Commercial" },
   { id:"opscosts", label:"Monthly Overheads", icon:"💸", group:"Commercial" },
   { id:"capital", label:"Capital & Infra", icon:"🏗", group:"Commercial" },
@@ -531,6 +533,9 @@ export default function App() {
     setBankLabels(bl => { const next = { ...bl }; rawKeys.forEach(k => { next[k] = { ...next[k], ...patch }; }); return next; });
   }
 
+  const plant = usePlant({ ready: !loading && !sales.loading, purchases, suppliers, customers: sales.customers, invoices: sales.invoices });
+  const [fromTruck, setFromTruck] = useState(null); // trucks waiting for their purchase to be entered
+
   const goTo = id => { setView(id); setNavOpen(false); };
 
   if (loading) {
@@ -590,7 +595,7 @@ export default function App() {
 
           <div className="content">
             {loadError && <div className="callout callout-red"><b>Could not load data from the database.</b> {loadError} <button className="btn btn-ghost btn-sm" onClick={() => location.reload()}>Retry</button></div>}
-            {view === "dashboard" && <DashboardView {...{ books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts: sales.receipts, loanEntries, goTo }} />}
+            {view === "dashboard" && <DashboardView {...{ plant, books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts: sales.receipts, loanEntries, goTo }} />}
             {view === "plannedexpenses" && <PlannedExpensesView />}
             {view === "vendorprojects" && (
               <VendorProjectsView
@@ -603,7 +608,8 @@ export default function App() {
                 status={vpStatus}
               />
             )}
-            {view === "purchases" && <PurchasesView {...{ suppliers, purchases, setPurchases, bankTxns, books, goTo }} />}
+            {view === "purchases" && <PurchasesView {...{ suppliers, purchases, setPurchases, bankTxns, books, goTo, plant, fromTruck, setFromTruck }} />}
+            {view === "plantlink" && <PlantLinkView {...{ plant, purchases, setPurchases, bankTxns, books, goTo }} addFromTruck={u => { setFromTruck(u); goTo("purchases"); }} />}
             {view === "purchaseorders" && <PurchaseOrdersView />}
             {view === "opscosts" && <MonthlyOpsCostsView {...{ expenses, setExpenses, bankTxns, books, goTo }} />}
             {view === "capital" && <CapitalRegisterView {...{ bankTxns, books, capitalProjects, setCapitalProjects }} />}
@@ -718,7 +724,7 @@ function PlannedExpensesView() {
 
 // ── COMMERCIAL & REPORTING VIEWS ──────────────────────────────────────────────
 
-function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, goTo }) {
+function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, goTo, plant, fromTruck, setFromTruck }) {
   const [busy, setBusy] = useState(false);
   const twice = useMemo(() => new Set(repeats(purchases, purchaseKey).flatMap(g => g.map(p => p.id))), [purchases]);
   const account = n => books.suppliers.find(x => normVendor(x.name) === normVendor(n)) || { paid: 0, due: 0, matched: false };
@@ -731,9 +737,18 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
   const [f, setF] = useState(blank);
   const set = k => v => setF(x => ({ ...x, [k]: v }));
 
-  function openAdd() { setEditingId(null); setF(blank); setOpen(true); }
+  const [trucks, setTrucks] = useState(null);
+  function openAdd() { setTrucks(null); setEditingId(null); setF(blank); setOpen(true); }
+  // Coming from Plant Link: the form is filled from the truck, only the rate is left to check
+  useEffect(() => {
+    if (!fromTruck) return;
+    const u = fromTruck, last = [...purchases].filter(p => String(p.supplierId) === String(u.supplierId)).sort((a, b) => b.date.localeCompare(a.date))[0];
+    setFromTruck(null); setTrucks(u); setEditingId(null);
+    setF({ ...blank, date: u.date, supplierId: String(u.supplierId || ""), invoiceNo: u.invoice, quantityMT: String((u.bill || u.net) / 1000), ratePerMT: last ? String(last.ratePerMT) : "", gstPct: last ? String(last.gstPct) : "5", remarks: u.trucks.map(t => t.vehicle).join(", ") });
+    setOpen(true);
+  }, [fromTruck]);
   function openEdit(p) {
-    setEditingId(p.id);
+    setTrucks(null); setEditingId(p.id);
     setF({
       date: p.date || today(), supplierId: p.supplierId ? String(p.supplierId) : "", description: p.description || "",
       quantityMT: String(p.quantityMT ?? ""), ratePerMT: String(p.ratePerMT ?? ""), gstPct: String(p.gstPct ?? "5"),
@@ -752,7 +767,9 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
       const row = await db.savePurchase(payload);
       if (editingId) setPurchases(ps => ps.map(p => p.id === editingId ? row : p));
       else setPurchases(ps => [row, ...ps]);
-      setOpen(false); setF(blank); setEditingId(null);
+      const joining = trucks;
+      setOpen(false); setF(blank); setEditingId(null); setTrucks(null);
+      if (joining) { await plant.join(joining.trucks.map(t => t.id), row.id); goTo("plantlink"); }
     } catch (err) { notify(err.message); } finally { setBusy(false); }
   }
 
@@ -854,6 +871,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
                         <th>Date</th>
                         <th>Invoice #</th>
                         <th className="r">Qty (MT)</th>
+                        {plant.data && <th>Received at plant</th>}
                         <th className="r">Rate / MT</th>
                         <th className="r">Total Amount</th>
                         <th className="r">Actions</th>
@@ -866,6 +884,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
                           <td className="mono" style={{ fontSize: 11, color: "var(--text3)" }}>{p.date}</td>
                           <td className="mono">{p.invoiceNo || "—"}</td>
                           <td className="r mono">{fmtMT(p.quantityMT)}</td>
+                          {plant.data && <td style={{ fontSize: 12, color: plant.m.byPurchase[p.id]?.open ? "var(--red)" : "var(--text3)" }}>{plant.m.byPurchase[p.id] ? gapText(plant.m.byPurchase[p.id]) : "No truck matched"}</td>}
                           <td className="r mono">₹{p.ratePerMT}</td>
                           <td className="r mono" style={{ fontWeight: 700, color: "var(--amber)" }}>{fmt(p.totalAmount)}</td>
                           <td className="r"><RowActions onEdit={() => openEdit(p)} onDelete={() => remove(p.id)} /></td>
@@ -882,6 +901,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
 
       {open && (
         <Modal title={editingId ? "Edit Raw Material Purchase" : "Record Raw Material Purchase"} onClose={() => { setOpen(false); setEditingId(null); }} foot={<><button className="btn btn-ghost" onClick={() => { setOpen(false); setEditingId(null); }}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{editingId ? "Save Changes" : "Save Purchase"}</button></>}>
+          {trucks && <div className="callout callout-blue" style={{ marginBottom: 12 }}>From {trucks.trucks.map(t => t.vehicle).join(", ")}. The weighbridge received {fmtMT(trucks.net / 1000)}. {trucks.bill ? "The quantity below is the invoice weight typed at the plant." : <b>Change the quantity to the weight on the supplier's invoice, otherwise no difference can show.</b>}{!trucks.supplierId && ` ${trucks.supplier} is not under Suppliers yet: choose the supplier, or add it there first.`}</div>}
           <div className="form-row cols-2">
             <FG label="Date"><input type="date" value={f.date} onChange={e => set("date")(e.target.value)} /></FG>
             <FG label="Supplier *">
@@ -2479,7 +2499,7 @@ function BalanceSheetView({ books: b, goTo }) {
   const fixedBy = {};
   b.assets.forEach(a => { fixedBy[a.category] = (fixedBy[a.category] || 0) + a.amount; });
   const costName = { ...Object.fromEntries(CP_TYPES.map(t => [t.id, t.label])), unlabeled: "Bank names not labelled yet", partner_cash: "Paid in cash by partners", lender_paid: "Paid by lenders to vendors", unpaid_purchases: "Purchases still to pay" };
-  const Line = ({ label, v, tab, color }) => <div className="cost-row"><span className="cost-label">{tab ? <button className="link-btn" onClick={() => goTo(tab)}>{label}</button> : label}</span><span className="cost-val" style={{ color }}>{fmt(v)}</span></div>;
+  const Line = ({ label, v, tab, color }) => <div className="cost-row"><span className="cost-label">{tab ? <button className="bs-link" onClick={() => goTo(tab)}>{label}</button> : label}</span><span className="cost-val" style={{ color }}>{fmt(v)}</span></div>;
   const Head = ({ children }) => <div style={{ fontWeight: 600, fontSize: 11, color: "var(--text3)", margin: "16px 0 8px" }}>{children}</div>;
   const some = v => Math.abs(v) > EPS;
   const bankLoans = b.lenders.filter(l => !l.isPartner && some(l.outstanding)), partnerLoans = b.lenders.filter(l => l.isPartner && some(l.outstanding));
@@ -2616,7 +2636,7 @@ function MasterTableView({ title, noun, items, setItems, saveFn, delFn, fields, 
 }
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────────────
-function DashboardView({ books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts, loanEntries, goTo }) {
+function DashboardView({ plant, books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts, loanEntries, goTo }) {
   const doubles = useDoubles(bankTxns).list.length;
   const extra = (rows, key) => repeats(rows, key).reduce((a, g) => a + g.length - 1, 0);
   const more = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -2627,6 +2647,10 @@ function DashboardView({ books, purchases, bankTxns, partnerCashbook, vendorProj
     twiceC && [`${more(twiceC, "partner entry looks", "partner entries look")} entered twice`, "partners"], twiceR && [`${more(twiceR, "invoice receipt looks", "invoice receipts look")} entered twice`, "salesinvoices"], twiceL && [`${more(twiceL, "loan entry looks", "loan entries look")} entered twice`, "loans"],
     books.unnamed.length && [`${more(books.unnamed.length, "bank name is", "bank names are")} not labelled yet (${fmt(books.unnamedOut)} paid out)`, "bankstatement"],
     books.unmatchedSuppliers.length && [`No bank payment matched to ${books.unmatchedSuppliers.map(x => x.name).slice(0, 3).join(", ")}`, "purchases"],
+    plant.data && plant.m.unbilled.length && [`${more(plant.m.unbilled.reduce((a, u) => a + u.trucks.length, 0), "quartz truck has", "quartz trucks have")} no purchase entered`, "plantlink"],
+    plant.data && plant.m.open.length && [`${more(plant.m.open.length, "quartz invoice is", "quartz invoices are")} short in weight, worth ${fmt(plant.m.left)}`, "plantlink"],
+    plant.data && plant.noInvoice.length && [`${more(plant.noInvoice.length, "truck was", "trucks were")} sent out without a sales invoice here`, "plantlink"],
+    plant.link && plant.error && ["The plant app is not answering", "plantlink"],
   ].filter(Boolean);
 
   const projects = useMemo(() => summarizeProjects(vendorProjects, projectPayments), [vendorProjects, projectPayments]);

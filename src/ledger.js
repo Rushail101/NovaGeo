@@ -97,7 +97,7 @@ export function buildLedger({ bankTxns = [], bankLabels = {}, expenses = [], cap
 
   // ---- quartz suppliers: bills against payments made under the same name
   const sup = {};
-  purchases.forEach(p => { const n = p.supplierName || "Unknown Supplier", s = (sup[norm(n)] ||= { name: n, billed: 0, paid: 0, bank: [] }); s.billed += +p.totalAmount || 0; if (p.bankTxnId && byId[id(p.bankTxnId)] && !s.bank.includes(id(p.bankTxnId))) s.bank.push(id(p.bankTxnId)); });
+  purchases.forEach(p => { const n = p.supplierName || "Unknown Supplier", s = (sup[norm(n)] ||= { name: n, billed: 0, paid: 0, bank: [] }); s.billed += (+p.totalAmount || 0) - (+p.weightCredit || 0); if (p.bankTxnId && byId[id(p.bankTxnId)] && !s.bank.includes(id(p.bankTxnId))) s.bank.push(id(p.bankTxnId)); });
   of("cost").forEach(t => { const s = sup[norm(groupOf[id(t.id)].label)]; if (s && !s.bank.includes(id(t.id))) s.bank.push(id(t.id)); });
   const suppliers = Object.values(sup).map(s => { const paid = add(s.bank, k => byId[k].debit) + add(cashCosts.filter(e => norm(e.paidTo) === norm(s.name)), e => e.amount); return { ...s, paid, matched: paid > 0, due: Math.max(0, s.billed - paid) }; });
   const payable = add(suppliers.filter(s => s.matched), s => s.due), unmatchedSuppliers = suppliers.filter(s => !s.matched);

@@ -16,7 +16,7 @@ site address. This version puts every screen behind a sign-in and locks the data
 5. Supabase > Authentication > URL configuration: set *Site URL* to your Render URL so password-reset
    emails link back to the app.
 
-The ops app's `finance-link` function uses the service key, so it keeps working after the lockdown.
+The plant (operations) app is a separate project. The two talk through **Plant Link** (see below).
 
 ## Database scripts (run in order, all safe to re-run)
 | Script | What it adds |
@@ -24,6 +24,13 @@ The ops app's `finance-link` function uses the service key, so it keeps working 
 | `supabase/001_security.sql` | Sign-in roles, locked tables, private bill storage, audit trail |
 | `supabase/002_compliance.sql` | Customers, GST sales invoices & receipts, ITC register, TDS register & rates |
 | `supabase/003_capital_projects.sql` | Tables for Capital & Infra › Projects & Dues (this screen could not save before) |
+| `supabase/004_plant_link.sql` | Connection to the plant app, trucks per purchase, weight claims |
+
+## Plant Link
+Connects the plant app with one code: plant app > Plant setup > Finance app > Make a connection code, then paste it under
+**Plant Link** here. Trucks join purchases by supplier and invoice number, or by hand. A purchase counts as short from 0.5%
+below the invoice; the shortage is valued at the purchase rate plus GST. A credit from the supplier is taken off what you owe.
+The GST side of a credit note still has to be handled in GST Returns.
 
 ## Sales & GST
 - **Sales Invoices**: GST tax invoices, credit and debit notes. Numbers are consecutive per financial

@@ -53,7 +53,8 @@ body{background:var(--bg);color:var(--text);font-family:var(--font);font-size:14
 .btn-info{background:transparent;color:var(--blue);border:1px solid #1a2e4a}.btn-info:hover{background:#0a1a2e}
 .btn-sm{padding:4px 10px;font-size:11.5px}
 .btn:disabled{opacity:.45;cursor:not-allowed}
-.link-btn{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--border2);text-underline-offset:3px}
+.plant-row{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--border);font-size:13px}
+.bs-link{background:none;border:0;padding:0;color:inherit;font:inherit;text-align:left;cursor:pointer;text-decoration:underline;text-decoration-color:var(--border2);text-underline-offset:3px}
 .stat-card.clickable{cursor:pointer}
 .stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:20px}
 .stats-grid-5{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:20px}
