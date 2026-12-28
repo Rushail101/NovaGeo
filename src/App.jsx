@@ -6,6 +6,7 @@ import * as plannedDb from "./plannedExpensesDb.js";
 import PurchaseOrdersView from "./PurchaseOrders.jsx";
 import { supabase } from "./supabase.js";
 import { fetchAll } from "./fetchAll.js";
+import BankChart from "./BankChart.jsx";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -2885,6 +2886,8 @@ function DashboardView({ expenses, purchases, capitalItems, bankTxns, partnerCas
         <StatCard label="Spend to Date" value={fmt(totalSpend)} color="amber" sub="Purchases + expenses" />
         <StatCard label="Vendor Dues" value={fmt(dueTotal)} color="red" sub={`${open.length} open project(s)`} />
       </div>
+
+      <BankChart bankTxns={bankTxns} />
 
       <div className="table-wrap">
         <div className="table-toolbar">

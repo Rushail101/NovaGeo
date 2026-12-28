@@ -112,6 +112,15 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .cost-row.grand .cost-val{font-size:16px;font-weight:700;color:var(--accent)}
 .cost-label{font-size:12.5px;color:var(--text2)}
 .cost-val{font-family:var(--mono);font-size:12.5px;color:var(--text);text-align:right}
+.bank-chart{background:var(--accent);color:#0d0d0d;border-radius:var(--r3);padding:18px 20px 12px;margin-bottom:20px}
+.bank-chart-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.bank-chart-label{font-size:13px;font-weight:600}
+.bank-chart-value{font-size:34px;font-weight:800;letter-spacing:-.02em;line-height:1.15}
+.bank-chart-range{display:flex;gap:6px}
+.bank-chart-range button{font-family:var(--font);font-size:12.5px;font-weight:600;padding:7px 12px;border-radius:99px;border:1px solid #0d0d0d55;background:none;color:#0d0d0d;cursor:pointer}
+.bank-chart-range button.on{background:#0d0d0d;color:var(--accent);border-color:#0d0d0d}
+.bank-chart svg{display:block;touch-action:pan-y;cursor:crosshair}
+.bank-chart text{font-family:var(--font);font-size:12.5px;font-weight:500;fill:#0d0d0d}
 .report-section{background:var(--bg2);border:1px solid var(--border);border-radius:var(--r2);padding:20px 22px;margin-bottom:20px}
 .two-col{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px}
 .cpt-banner{background:#0a1a00;border:1px solid #1e3a00;border-radius:var(--r2);padding:16px 22px;display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
