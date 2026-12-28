@@ -17,7 +17,7 @@ import { UsersView, AuditView } from "./admin.jsx";
 import { SalesInvoicesView, CustomersView } from "./sales.jsx";
 import { GstView } from "./gst.jsx";
 import { TdsView } from "./tds.jsx";
-import { ComplianceCalendarView, TaxSettingsView, SuppliersFullView, DueSoonPanel } from "./compliance.jsx";
+import { TaxSettingsView, SuppliersFullView } from "./compliance.jsx";
 import { contractorAccount, contractorList, normName } from "./contractorAccount.js";
 import { fmt, fmtMT, today, notify, BadgeComponent, StatCard, FG, Modal, EmptyState, SearchBar, RowActions, exportRowsToExcel } from "./ui.jsx";
 
@@ -399,9 +399,8 @@ const NAV = [
   { id:"salesinvoices", label:"Sales Invoices", icon:"🧾", group:"Sales & GST" },
   { id:"customers", label:"Customers", icon:"🏢", group:"Sales & GST" },
   { id:"gst", label:"GST Returns", icon:"📊", group:"Sales & GST" },
-  { id:"compliance", label:"Compliance Calendar", icon:"📅", group:"Compliance" },
-  { id:"tds", label:"TDS", icon:"🧮", group:"Compliance" },
-  { id:"taxsettings", label:"Tax Settings", icon:"⚙", group:"Compliance" },
+  { id:"tds", label:"TDS", icon:"🧮", group:"Tax" },
+  { id:"taxsettings", label:"Tax Settings", icon:"⚙", group:"Tax" },
   { id:"vendorprojects", label:"Vendor Projects", icon:"🛠", group:"Commercial" },
   { id:"plannedexpenses", label:"Planned Expenses", icon:"🧮", group:"Commercial" },
   { id:"purchases", label:"Purchases", icon:"📥", group:"Commercial" },
@@ -597,7 +596,6 @@ export default function App() {
 
           <div className="content">
             {loadError && <div className="callout callout-red"><b>Could not load data from the database.</b> {loadError} <button className="btn btn-ghost btn-sm" onClick={() => location.reload()}>Retry</button></div>}
-            {view === "dashboard" && <DueSoonPanel onOpen={() => goTo("compliance")} />}
             {view === "dashboard" && <DashboardView {...{ books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts: sales.receipts, loanEntries, goTo }} />}
             {view === "plannedexpenses" && <PlannedExpensesView />}
             {view === "vendorprojects" && (
@@ -632,7 +630,6 @@ export default function App() {
             {view === "salesinvoices" && <SalesInvoicesView bankTxns={bankTxns} bankLabels={bankLabels} onLabel={labelBank} />}
             {view === "customers" && <CustomersView />}
             {view === "gst" && <GstView purchases={purchases} />}
-            {view === "compliance" && <ComplianceCalendarView />}
             {view === "tds" && <TdsView bankTxns={bankTxns} bankLabels={bankLabels} />}
             {view === "taxsettings" && <TaxSettingsView />}
             {view === "users" && role === "admin" && <UsersView />}

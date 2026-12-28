@@ -22,7 +22,7 @@ The ops app's `finance-link` function uses the service key, so it keeps working 
 | Script | What it adds |
 |---|---|
 | `supabase/001_security.sql` | Sign-in roles, locked tables, private bill storage, audit trail |
-| `supabase/002_compliance.sql` | Customers, GST sales invoices & receipts, ITC register, TDS register & rates, compliance calendar |
+| `supabase/002_compliance.sql` | Customers, GST sales invoices & receipts, ITC register, TDS register & rates |
 | `supabase/003_capital_projects.sql` | Tables for Capital & Infra › Projects & Dues (this screen could not save before) |
 
 ## Sales & GST
@@ -41,19 +41,14 @@ The ops app's `finance-link` function uses the service key, so it keeps working 
   Purchases and matches them against the GSTR-2B Excel from the portal (flags bills your supplier hasn't
   reported, which you can't claim yet).
 
-## Compliance
-- **Compliance Calendar**: GST (monthly or QRMP, Telangana dates), TDS deposits and quarterly returns,
-  advance tax, LLP Form 11 and Form 8, ITR / tax audit, PF/ESI and Telangana professional tax (if
-  switched on), plus your own items (licence renewals, insurance…). Mark each one filed with the ARN.
-  Overdue items also show on the Dashboard. Use "Start tracking from today" the first time so returns
-  already filed by your CA don't show as overdue.
+## Tax
 - **TDS**: record deductions (rate suggested from the payee type and PAN; 20% without PAN), record the
   challan for several entries at once (late interest at 1.5% per month is worked out), quarterly
   deductee export for the Form 140 (old 26Q) return, and a **threshold check** that flags payees who
   got more than ₹1 lakh in the year from the bank statement with no TDS recorded.
   From 1 April 2026 TDS is under the Income-tax Act 2025 (Section 393). The seeded rates are a starting
   point; confirm them with your CA under TDS › Rates.
-- **Tax Settings** (admin): GSTIN, TAN, bank details, invoice prefix and terms, and which compliances apply.
+- **Tax Settings** (admin): GSTIN, TAN, bank details, invoice prefix and terms and GST filing.
 - **Suppliers** now hold GSTIN, PAN, payee type, usual TDS nature and MSME number.
 
 ## Contractor accounts (Vendor Projects › Contractor Accounts)
