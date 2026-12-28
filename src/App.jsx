@@ -7,6 +7,10 @@ import PurchaseOrdersView from "./PurchaseOrders.jsx";
 import { supabase } from "./supabase.js";
 import { fetchAll } from "./fetchAll.js";
 import BankChart from "./BankChart.jsx";
+import { parseBankDate, toTable, cleanRef } from "./bankMatch.js";
+import { ImportPreview, DoublesPanel, useDoubles } from "./BankImport.jsx";
+import { buildLedger, groupTxns, repeats, purchaseKey } from "./ledger.js";
+import { useStore } from "./finStore.js";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -257,16 +261,6 @@ function normalizeDesc(desc) {
   return (kept.length ? kept : tokens).join(" ").replace(/\s+/g, " ").trim() || "UNKNOWN COUNTERPARTY";
 }
 const parseAmt = v => { if (!v) return 0; const n = parseFloat(String(v).replace(/[₹,\s]/g, "")); return isNaN(n) ? 0 : Math.abs(n); };
-function parseBankDate(v) {
-  if (!v) return "";
-  if (typeof v === "number") { const ms = Date.UTC(1899, 11, 30) + v * 86400000; return new Date(ms).toISOString().slice(0,10); }
-  const s = String(v).trim();
-  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (m) return `${m[1]}-${m[2].padStart(2,"0")}-${m[3].padStart(2,"0")}`;
-  m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
-  if (m) { let [, d, mo, y] = m; if (y.length === 2) y = "20" + y; return `${y}-${mo.padStart(2,"0")}-${d.padStart(2,"0")}`; }
-  return s.slice(0, 10);
-}
 function guessCol(headers, patterns) {
   const low = headers.map(h => String(h).toLowerCase());
   for (const p of patterns) { const i = low.findIndex(h => h.includes(p)); if (i > -1) return headers[i]; }
@@ -376,12 +370,13 @@ async function parsePdfStatement(file) {
     const isNew = dwords.length > 0 && /^\d{2}\/\d{2}\/\d{2}$/.test(dwords[0].text);
     if (isNew) {
       if (t) txns.push(t);
-      t = { date: dwords[0].text, narr: [], ref: [], vdt: "", wd: null, dep: null };
+      t = { date: dwords[0].text, narr: [], ref: [], vdt: "", wd: null, dep: null, bal: null };
       wordsInCol(line, "narr").forEach(w => t.narr.push(w.text));
       wordsInCol(line, "ref").forEach(w => t.ref.push(w.text));
       const vd = wordsInCol(line, "vdt"); if (vd.length) t.vdt = vd[0].text;
       const wd = wordsInCol(line, "wd"); if (wd.length) t.wd = parseAmtLocal(wd[0].text);
       const dep = wordsInCol(line, "dep"); if (dep.length) t.dep = parseAmtLocal(dep[0].text);
+      const bal = wordsInCol(line, "bal"); if (bal.length) t.bal = parseAmtLocal(bal[0].text);
     } else if (t) {
       wordsInCol(line, "narr").forEach(w => t.narr.push(w.text));
       wordsInCol(line, "ref").forEach(w => t.ref.push(w.text));
@@ -389,10 +384,10 @@ async function parsePdfStatement(file) {
   }
   if (t) txns.push(t);
   return {
-    headers: ["Date","Narration","Chq/Ref No","Value Dt","Withdrawal Amt","Deposit Amt"],
+    headers: ["Date","Narration","Chq/Ref No","Value Dt","Withdrawal Amt","Deposit Amt","Closing Balance"],
     rows: txns.map(tx => ({
       "Date": tx.date, "Narration": tx.narr.join(" "), "Chq/Ref No": tx.ref.join(""),
-      "Value Dt": tx.vdt, "Withdrawal Amt": tx.wd != null ? tx.wd : "", "Deposit Amt": tx.dep != null ? tx.dep : "",
+      "Value Dt": tx.vdt, "Withdrawal Amt": tx.wd != null ? tx.wd : "", "Deposit Amt": tx.dep != null ? tx.dep : "", "Closing Balance": tx.bal != null ? tx.bal : "",
     })),
     fileName: file.name,
   };
@@ -439,32 +434,7 @@ const GROUPS = [...new Set(NAV.filter(n => n.group).map(n => n.group))];
 //   - CapitalRegisterView -> only type.startsWith("capital_")
 //   - PartnersCapitalDashboard -> only type === "owner"
 function useCounterpartyGroups(bankTxns, bankLabels) {
-  return useMemo(() => {
-    const raw = {};
-    (bankTxns || []).forEach(t => {
-      if (!t) return;
-      const k = t.key || t.group_key || (t.description ? normalizeDesc(t.description) : "UNKNOWN");
-      if (!raw[k]) raw[k] = { key: k, txns: [], totalDebit: 0, totalCredit: 0 };
-      raw[k].txns.push(t);
-      raw[k].totalDebit += (+t.debit || 0);
-      raw[k].totalCredit += (+t.credit || 0);
-    });
-    const merged = {};
-    Object.values(raw).forEach(g => {
-      const meta = (bankLabels || {})[g.key] || {};
-      const type = meta.type || "unlabeled";
-      const label = (meta.label && meta.label.trim()) ? meta.label.trim() : g.key;
-      const mergeKey = label.toLowerCase();
-      if (!merged[mergeKey]) {
-        merged[mergeKey] = { mergeKey, label, type, rawKeys: [], txns: [], totalDebit: 0, totalCredit: 0 };
-      }
-      merged[mergeKey].rawKeys.push(g.key);
-      merged[mergeKey].txns.push(...g.txns);
-      merged[mergeKey].totalDebit += g.totalDebit;
-      merged[mergeKey].totalCredit += g.totalCredit;
-    });
-    return Object.values(merged);
-  }, [bankTxns, bankLabels]);
+  return useMemo(() => groupTxns(bankTxns, bankLabels), [bankTxns, bankLabels]);
 }
 
 // ── Shared: straight-line net book value for a capital asset ──────────────────
@@ -551,6 +521,23 @@ export default function App() {
     init();
   }, []);
 
+  const sales = useStore(["invoices", "receipts", "customers"]);
+  const books = useMemo(() => buildLedger({
+    bankTxns, bankLabels, expenses, capitalItems, capitalProjects, partnerCashbook, loanEntries, vendorProjects, projectPayments, purchases,
+    invoices: sales.invoices, receipts: sales.receipts, capitalCats: CAP_CATS.map(c => c.id),
+  }), [bankTxns, bankLabels, expenses, capitalItems, capitalProjects, partnerCashbook, loanEntries, vendorProjects, projectPayments, purchases, sales.invoices, sales.receipts]);
+  // Every name the books already know, so a bank name can be matched to it instead of typed again a little differently
+  const known = useMemo(() => {
+    const m = {}, put = (n, type) => { const k = (n || "").trim(); if (k && !m[k.toLowerCase()]) m[k.toLowerCase()] = { name: k, type }; };
+    books.partnerNames.forEach(n => put(n, "owner")); suppliers.forEach(x => put(x.name, "vendor")); sales.customers.forEach(x => put(x.name, "customer"));
+    vendorProjects.forEach(x => put(x.vendorName, "vendor")); capitalProjects.forEach(x => put(x.vendorName, "capital_machinery")); books.lenders.forEach(x => put(x.name, "loan"));
+    return m;
+  }, [books, suppliers, sales.customers, vendorProjects, capitalProjects]);
+  async function labelBank(rawKeys, patch) {
+    await db.updateBankLabels(rawKeys, patch);
+    setBankLabels(bl => { const next = { ...bl }; rawKeys.forEach(k => { next[k] = { ...next[k], ...patch }; }); return next; });
+  }
+
   const goTo = id => { setView(id); setNavOpen(false); };
 
   if (loading) {
@@ -611,7 +598,7 @@ export default function App() {
           <div className="content">
             {loadError && <div className="callout callout-red"><b>Could not load data from the database.</b> {loadError} <button className="btn btn-ghost btn-sm" onClick={() => location.reload()}>Retry</button></div>}
             {view === "dashboard" && <DueSoonPanel onOpen={() => goTo("compliance")} />}
-            {view === "dashboard" && <DashboardView {...{ expenses, purchases, capitalItems, bankTxns, partnerCashbook, vendorProjects, projectPayments, goTo }} />}
+            {view === "dashboard" && <DashboardView {...{ books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts: sales.receipts, loanEntries, goTo }} />}
             {view === "plannedexpenses" && <PlannedExpensesView />}
             {view === "vendorprojects" && (
               <VendorProjectsView
@@ -620,18 +607,18 @@ export default function App() {
                 projectPayments={projectPayments} setProjectPayments={setProjectPayments}
                 partnerCashbook={partnerCashbook} setPartnerCashbook={setPartnerCashbook}
                 setExpenses={setExpenses} setCapitalItems={setCapitalItems}
-                loanEntries={loanEntries}
+                loanEntries={loanEntries} capitalProjects={capitalProjects}
                 status={vpStatus}
               />
             )}
-            {view === "purchases" && <PurchasesView {...{ suppliers, purchases, setPurchases }} />}
+            {view === "purchases" && <PurchasesView {...{ suppliers, purchases, setPurchases, bankTxns, books, goTo }} />}
             {view === "purchaseorders" && <PurchaseOrdersView />}
-            {view === "opscosts" && <MonthlyOpsCostsView {...{ expenses, setExpenses }} />}
-            {view === "capital" && <CapitalRegisterView {...{ bankTxns, bankLabels, capitalItems, capitalProjects, setCapitalProjects }} />}
-            {view === "bankstatement" && <BankStatementGroupingView {...{ bankBatches, setBankBatches, bankTxns, setBankTxns, bankLabels, setBankLabels, capitalItems, setCapitalItems, setExpenses, setPartnerCashbook }} />}
-            {view === "loans" && <LoansView {...{ bankTxns, bankLabels, partnerCashbook, loanEntries, setLoanEntries, loanStatus, vendorProjects, setProjectPayments }} />}
+            {view === "opscosts" && <MonthlyOpsCostsView {...{ expenses, setExpenses, bankTxns, books, goTo }} />}
+            {view === "capital" && <CapitalRegisterView {...{ bankTxns, books, capitalProjects, setCapitalProjects }} />}
+            {view === "bankstatement" && <BankStatementGroupingView {...{ bankBatches, setBankBatches, bankTxns, setBankTxns, bankLabels, labelBank, books, known, goTo }} />}
+            {view === "loans" && <LoansView {...{ books, bankTxns, bankLabels, partnerCashbook, loanEntries, setLoanEntries, loanStatus, vendorProjects, setProjectPayments }} />}
             {view === "partners" && (
-              <PartnersCapitalDashboard
+              <PartnersCapitalDashboard books={books} projectPayments={projectPayments} expenses={expenses} capitalItems={capitalItems}
                 loanEntries={loanEntries} setLoanEntries={setLoanEntries} loanStatus={loanStatus}
                 bankTxns={bankTxns}
                 bankLabels={bankLabels}
@@ -641,8 +628,8 @@ export default function App() {
                 setCapitalItems={setCapitalItems}
               />
             )}
-            {view === "balancesheet" && <BalanceSheetView {...{ capitalItems, bankTxns, bankLabels, partnerCashbook, purchases, expenses, loanEntries }} />}
-            {view === "salesinvoices" && <SalesInvoicesView bankTxns={bankTxns} />}
+            {view === "balancesheet" && <BalanceSheetView {...{ books, goTo }} />}
+            {view === "salesinvoices" && <SalesInvoicesView bankTxns={bankTxns} bankLabels={bankLabels} onLabel={labelBank} />}
             {view === "customers" && <CustomersView />}
             {view === "gst" && <GstView purchases={purchases} />}
             {view === "compliance" && <ComplianceCalendarView />}
@@ -740,13 +727,16 @@ function PlannedExpensesView() {
 
 // ── COMMERCIAL & REPORTING VIEWS ──────────────────────────────────────────────
 
-function PurchasesView({ suppliers, purchases, setPurchases }) {
+function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, goTo }) {
+  const [busy, setBusy] = useState(false);
+  const twice = useMemo(() => new Set(repeats(purchases, purchaseKey).flatMap(g => g.map(p => p.id))), [purchases]);
+  const account = n => books.suppliers.find(x => normVendor(x.name) === normVendor(n)) || { paid: 0, due: 0, matched: false };
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [expandedSupplier, setExpandedSupplier] = useState(null);
   const [search, setSearch] = useState("");
 
-  const blank = { date: today(), supplierId: "", description: "", quantityMT: "", ratePerMT: "", gstPct: "5", invoiceNo: "", remarks: "" };
+  const blank = { date: today(), supplierId: "", description: "", quantityMT: "", ratePerMT: "", gstPct: "5", invoiceNo: "", remarks: "", bankTxnId: "" };
   const [f, setF] = useState(blank);
   const set = k => v => setF(x => ({ ...x, [k]: v }));
 
@@ -756,20 +746,23 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
     setF({
       date: p.date || today(), supplierId: p.supplierId ? String(p.supplierId) : "", description: p.description || "",
       quantityMT: String(p.quantityMT ?? ""), ratePerMT: String(p.ratePerMT ?? ""), gstPct: String(p.gstPct ?? "5"),
-      invoiceNo: p.invoiceNo || "", remarks: p.remarks || "",
+      invoiceNo: p.invoiceNo || "", remarks: p.remarks || "", bankTxnId: p.bankTxnId != null ? String(p.bankTxnId) : "",
     });
     setOpen(true);
   }
 
   async function save() {
     if (!f.supplierId || !f.quantityMT || !f.ratePerMT) return notify("Supplier, Quantity, and Rate required.");
+    const no = f.invoiceNo.trim().toLowerCase(), old = (purchases || []).find(p => p.id !== editingId && String(p.supplierId) === String(f.supplierId) && (no ? (p.invoiceNo || "").trim().toLowerCase() === no : p.date === f.date && +p.quantityMT === +f.quantityMT && +p.ratePerMT === +f.ratePerMT));
+    if (old && !confirm(`${old.supplierName} already has ${no ? `invoice ${old.invoiceNo}` : `a purchase of ${fmtMT(old.quantityMT)}`} dated ${old.date}. Save this as well?`)) return;
+    setBusy(true);
     try {
       const payload = editingId ? { ...f, id: editingId } : f;
       const row = await db.savePurchase(payload);
       if (editingId) setPurchases(ps => ps.map(p => p.id === editingId ? row : p));
       else setPurchases(ps => [row, ...ps]);
       setOpen(false); setF(blank); setEditingId(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message); } finally { setBusy(false); }
   }
 
   async function remove(id) {
@@ -818,9 +811,12 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
       <div className="stats-grid">
         <StatCard label="Total Spend" value={fmt(totalSpendAll)} color="amber" sub="Cumulative PO value" />
         <StatCard label="Total Boulder Procured" value={fmtMT(totalQtyAll)} color="teal" sub="Raw material tonnage" />
-        <StatCard label="Active Suppliers" value={supplierGroups.length} color="blue" sub="Supplier accounts" />
-        <StatCard label="Total POs Logged" value={(purchases || []).length} color="purple" sub="Invoice entries" />
+        <StatCard label="Still to Pay" value={fmt(books.payable)} color="red" sub="Bills less bank and partner payments" />
+        <StatCard label="Total POs Logged" value={(purchases || []).length} color="purple" sub={`${supplierGroups.length} supplier(s)`} />
       </div>
+
+      {twice.size > 0 && <div className="callout callout-amber" style={{ marginBottom: 12 }}><b>{twice.size} purchases look entered twice</b> (same supplier, date, quantity, amount and invoice). Editing a purchase used to save a second copy. They are marked below: delete the extra one.</div>}
+      {books.unmatchedSuppliers.length > 0 && <div className="callout callout-blue" style={{ marginBottom: 12 }}>No bank payment is matched to <b>{books.unmatchedSuppliers.map(x => x.name).join(", ")}</b>. In Bank Statement, give their payments the same name and the balance works out here. <button className="btn btn-ghost btn-sm" onClick={() => goTo("bankstatement")}>Open Bank Statement</button></div>}
 
       <div className="filter-bar">
         <SearchBar value={search} onChange={setSearch} placeholder="Search supplier or invoice #…" />
@@ -842,6 +838,8 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
                 </div>
                 <div style={{ display: "flex", gap: 18, fontFamily: "var(--mono)", fontSize: 12.5 }}>
                   <div><div style={{ color: "var(--text3)", fontSize: 10 }}>TOTAL SPEND</div><div style={{ color: "var(--amber)", fontWeight: 700 }}>{fmt(g.totalSpend)}</div></div>
+                  <div><div style={{ color: "var(--text3)", fontSize: 10 }}>PAID</div><div style={{ color: "var(--green)", fontWeight: 700 }}>{account(g.supplierName).matched ? fmt(account(g.supplierName).paid) : "not matched"}</div></div>
+                  {account(g.supplierName).matched && <div><div style={{ color: "var(--text3)", fontSize: 10 }}>TO PAY</div><div style={{ color: account(g.supplierName).due > EPS ? "var(--red)" : "var(--green)", fontWeight: 700 }}>{fmt(account(g.supplierName).due)}</div></div>}
                   <div><div style={{ color: "var(--text3)", fontSize: 10 }}>QTY PROCURED</div><div style={{ color: "var(--teal)", fontWeight: 700 }}>{fmtMT(g.totalQtyMT)}</div></div>
                   <div><div style={{ color: "var(--text3)", fontSize: 10 }}>ORDERS</div><div style={{ fontWeight: 700 }}>{g.pos.length}</div></div>
                 </div>
@@ -873,7 +871,7 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
                     <tbody>
                       {g.pos.sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(p => (
                         <tr key={p.id}>
-                          <td className="mono" style={{ color: "var(--accent)" }}>{p.poNo}</td>
+                          <td className="mono" style={{ color: "var(--accent)" }}>{p.poNo}{twice.has(p.id) && <div><BadgeComponent type="red">Entered twice</BadgeComponent></div>}{p.bankTxnId != null && <div><BadgeComponent type="blue">Bank payment</BadgeComponent></div>}</td>
                           <td className="mono" style={{ fontSize: 11, color: "var(--text3)" }}>{p.date}</td>
                           <td className="mono">{p.invoiceNo || "—"}</td>
                           <td className="r mono">{fmtMT(p.quantityMT)}</td>
@@ -892,7 +890,7 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
       </div>
 
       {open && (
-        <Modal title={editingId ? "Edit Raw Material Purchase" : "Record Raw Material Purchase"} onClose={() => { setOpen(false); setEditingId(null); }} foot={<><button className="btn btn-ghost" onClick={() => { setOpen(false); setEditingId(null); }}>Cancel</button><button className="btn btn-primary" onClick={save}>{editingId ? "Save Changes" : "Save Purchase"}</button></>}>
+        <Modal title={editingId ? "Edit Raw Material Purchase" : "Record Raw Material Purchase"} onClose={() => { setOpen(false); setEditingId(null); }} foot={<><button className="btn btn-ghost" onClick={() => { setOpen(false); setEditingId(null); }}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{editingId ? "Save Changes" : "Save Purchase"}</button></>}>
           <div className="form-row cols-2">
             <FG label="Date"><input type="date" value={f.date} onChange={e => set("date")(e.target.value)} /></FG>
             <FG label="Supplier *">
@@ -914,14 +912,23 @@ function PurchasesView({ suppliers, purchases, setPurchases }) {
           <div className="form-row">
             <FG label="Invoice / Challan #"><input value={f.invoiceNo} onChange={e => set("invoiceNo")(e.target.value)} /></FG>
           </div>
+          <div className="form-row">
+            <FG label="Bank payment (optional)" note="Only needed when the bank name is not this supplier's name."><select value={f.bankTxnId} onChange={e => set("bankTxnId")(e.target.value)}>
+              <option value="">Matched by the supplier's name</option>
+              {bankTxns.filter(t => t.debit > 0 && (String(t.id) === f.bankTxnId || ["cost"].includes(books.classOf[t.id]))).sort((a, b) => { const v = (+f.quantityMT || 0) * (+f.ratePerMT || 0) * (1 + (+f.gstPct || 0) / 100); return Math.abs(a.debit - v) - Math.abs(b.debit - v); }).slice(0, 40).map(t => <option key={t.id} value={t.id}>{t.date} · {fmt(t.debit)} · {t.description.slice(0, 45)}</option>)}
+            </select></FG>
+          </div>
         </Modal>
       )}
     </div>
   );
 }
 
-function MonthlyOpsCostsView({ expenses, setExpenses }) {
+function MonthlyOpsCostsView({ expenses, setExpenses, bankTxns, books, goTo }) {
   const [ym, setYm] = useState(today().slice(0, 7));
+  const paid = {}; // what the bank shows for this month, by the type given to each name
+  (bankTxns || []).forEach(t => { if (t.debit > 0 && t.date?.slice(0, 7) === ym && books.classOf[t.id] === "cost") { const k = books.groupOf[t.id].type; paid[k] = (paid[k] || 0) + t.debit; } });
+  const typed = expenses.filter(e => e.opsAuto && e.date?.slice(0, 7) === ym).reduce((a, e) => a + e.amount, 0);
   const [vals, setVals] = useState({});
   useEffect(() => {
     const next = {};
@@ -954,81 +961,27 @@ function MonthlyOpsCostsView({ expenses, setExpenses }) {
         ))}
       </div>
       <button className="btn btn-primary" style={{ marginTop: 14 }} onClick={save}>Sync Overheads to Ledger</button>
+      <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14, fontSize: 12.5 }}>
+        <b>Paid from the bank in this month</b>
+        <div style={{ display: "flex", gap: 18, flexWrap: "wrap", margin: "8px 0" }}>{Object.entries(paid).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div key={k}><div style={{ color: "var(--text3)", fontSize: 11 }}>{CP_TYPES.find(t => t.id === k)?.label || k}</div><div className="mono" style={{ fontWeight: 700 }}>{fmt(v)}</div></div>)}{!Object.keys(paid).length && <span style={{ color: "var(--text3)" }}>No running costs on the bank statement for this month yet.</span>}</div>
+        <span style={{ color: "var(--text3)" }}>Typed here: {fmt(typed)}. This is for your own comparison. Totals use the bank payments, so the same bill is not counted twice.</span> <button className="btn btn-ghost btn-sm" onClick={() => goTo("bankstatement")}>Open Bank Statement</button>
+      </div>
     </div>
   );
 }
 
-function CapitalRegisterView({ bankTxns, bankLabels, capitalItems, capitalProjects, setCapitalProjects }) {
+function CapitalRegisterView({ bankTxns, books, capitalProjects, setCapitalProjects }) {
   const [activeTab, setActiveTab] = useState("ledger");
   const [expandedVendor, setExpandedVendor] = useState(null);
   const [search, setSearch] = useState("");
   const [selectedVendorForStmt, setSelectedVendorForStmt] = useState(null);
   const [includeNBV, setIncludeNBV] = useState(true);
 
-  const bankGroups = useCounterpartyGroups(bankTxns, bankLabels);
-
-  // Capital & Infra is bank-statement-only: every row here is an actual bank
-  // debit whose counterparty was tagged as a capital_* type in Bank Statement.
-  // There's no manual "add a fixed asset" path — that used to double-count
-  // against the same bank debit, so it's gone rather than fixed a third time.
-  const allCapitalRows = useMemo(() => {
-    const list = [];
-    const bankCategoryByVendor = {}; // vendor name (lowercase) -> category, from bank-tagged rows
-
-    bankGroups.forEach(g => {
-      if (!g.type.startsWith("capital_")) return;
-      let cat = "machinery";
-      if (g.type === "capital_land") cat = "land";
-      else if (g.type === "capital_electrical") cat = "electrical";
-      else if (g.type === "capital_vehicles") cat = "vehicle";
-
-      bankCategoryByVendor[g.label.trim().toLowerCase()] = cat;
-
-      g.txns.filter(t => t.debit > 0).forEach(t => {
-        const amount = +t.debit || 0;
-        list.push({
-          id: `bank-${t.id}`,
-          category: cat,
-          vendorName: g.label.toUpperCase(),
-          date: t.date || t.txn_date,
-          description: t.description,
-          amount,
-          netBookValue: computeNetBookValue(cat, amount, t.date || t.txn_date),
-          source: "Bank Statement",
-        });
-      });
-    });
-
-    // Only cash capex payments an owner made directly (Partners tab ->
-    // "Record Cash Spent by Partner" -> "Fixed Asset / Land"). These have no
-    // bankTxnId and are tagged with paidByPartner — that combination is what
-    // marks them as an owner cash spend rather than any other kind of entry.
-    // Manual/plain capitalItems entries (no paidByPartner) are intentionally
-    // excluded — this tab never shows a bare manual entry, only bank-tagged
-    // debits and owner cash spends.
-    (capitalItems || []).forEach(c => {
-      if (!c || c.bankTxnId || !c.paidByPartner) return;
-      const vendorName = (c.paidTo || c.description || "General Capital Expense").trim();
-      const vendorKey = vendorName.toLowerCase();
-      // If this vendor already has a block from a tagged bank counterparty,
-      // join that same block instead of opening a new one under whatever
-      // category was picked in the cash-spend modal.
-      const cat = bankCategoryByVendor[vendorKey] || c.category || "other";
-
-      list.push({
-        id: `cap-${c.id}`,
-        category: cat,
-        vendorName: vendorName.toUpperCase(),
-        date: c.date,
-        description: c.description,
-        amount: c.amount,
-        netBookValue: computeNetBookValue(cat, c.amount, c.date),
-        source: `Cash — Paid by ${c.paidByPartner}`,
-      });
-    });
-
-    return list.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }, [bankGroups, capitalItems]);
+  // Asset rows come from the shared books (ledger.js): bank payments to a name tagged as a Capital Asset or linked to a
+  // capital project, cash an owner paid, and what a lender paid straight to an asset vendor. Bare manual entries are left
+  // out because the same payment is on the bank statement.
+  const allCapitalRows = useMemo(() => books.assets.map(a => ({ ...a, vendorName: a.vendorName.trim().toUpperCase(), netBookValue: computeNetBookValue(a.category, a.amount, a.date) }))
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "")), [books]);
 
   // Group vendors directly by category -> Vendor Label name
   const categoryGroups = useMemo(() => {
@@ -1087,7 +1040,8 @@ function CapitalRegisterView({ bankTxns, bankLabels, capitalItems, capitalProjec
             <div>
               <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: 4 }}>Capital & Infrastructure Assets (Capex)</h3>
               <p style={{ fontSize: 12, color: "var(--text3)" }}>Gross Invested: <strong style={{ color: "var(--accent)" }}>{fmt(totalCapexAll)}</strong> | Net Book Value: <strong style={{ color: "var(--teal)" }}>{fmt(totalBookValAll)}</strong></p>
-              <p style={{ fontSize: 11, color: "var(--text3)", marginTop: 2 }}>Sourced from Bank Statement (tag a counterparty as a Capital Asset type there) and from cash payments made directly by an owner/partner (Partners & Capital tab).</p>
+              <p style={{ fontSize: 11, color: "var(--text3)", marginTop: 2 }}>Sourced from Bank Statement (tag a counterparty as a Capital Asset type there), from bank payments linked to a capital project, and from what an owner or lender paid directly.</p>
+              {books.oldCapital.length > 0 && <p style={{ fontSize: 11, color: "var(--amber)", marginTop: 2 }}>{books.oldCapital.length} older hand-typed asset {books.oldCapital.length === 1 ? "entry" : "entries"} of {fmt(books.oldCapital.reduce((a, c) => a + c.amount, 0))} not counted: {books.oldCapital.slice(0, 3).map(c => c.description).join(", ")}{books.oldCapital.length > 3 ? "…" : ""}. If the bank paid for it, tag that payment as a Capital Asset instead.</p>}
             </div>
           </div>
 
@@ -1236,13 +1190,13 @@ function CapitalRegisterView({ bankTxns, bankLabels, capitalItems, capitalProjec
           )}
         </div>
       ) : (
-        <CapitalProjectsView bankTxns={bankTxns} capitalProjects={capitalProjects} setCapitalProjects={setCapitalProjects} />
+        <CapitalProjectsView bankTxns={bankTxns} books={books} capitalProjects={capitalProjects} setCapitalProjects={setCapitalProjects} />
       )}
     </div>
   );
 }
 
-function CapitalProjectsView({ bankTxns, capitalProjects, setCapitalProjects }) {
+function CapitalProjectsView({ bankTxns, books, capitalProjects, setCapitalProjects }) {
   const [open, setOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [search, setSearch] = useState("");
@@ -1306,15 +1260,12 @@ function CapitalProjectsView({ bankTxns, capitalProjects, setCapitalProjects }) 
   }
 
   async function linkBankTxn(project, txn) {
-    await addPayment(project, { date: txn.date, amount: txn.debit, paymentMode: "bank", bankTxnId: txn.id, remarks: txn.description });
+    await addPayment(project, { date: txn.date, amount: txn.left, paymentMode: "bank", bankTxnId: txn.id, remarks: txn.description });
     setLinkTxnModalFor(null); setLinkTxnSearch("");
   }
 
-  const linkedBankTxnIds = useMemo(
-    () => new Set((capitalProjects || []).flatMap(p => (p.payments || []).map(x => x.bankTxnId).filter(Boolean))),
-    [capitalProjects]
-  );
-  const unlinkedBankDebits = useMemo(() => (bankTxns || []).filter(t => t.debit > 0 && !linkedBankTxnIds.has(t.id)), [bankTxns, linkedBankTxnIds]);
+  // Not offered again once a project, in this tab or in Vendor Projects, has used all of the payment
+  const unlinkedBankDebits = useMemo(() => (bankTxns || []).map(t => ({ ...t, left: t.debit - (books.uses[String(t.id)] || []).filter(u => u.tab === "vendorprojects" || u.tab === "capital").reduce((a, u) => a + u.amount, 0) })).filter(t => t.debit > 0 && t.left > EPS), [bankTxns, books]);
   const filteredUnlinkedTxns = unlinkedBankDebits.filter(t => !linkTxnSearch || (t.description || "").toLowerCase().includes(linkTxnSearch.toLowerCase()));
 
   const filtered = (capitalProjects || []).filter(p => !search || p.vendorName.toLowerCase().includes(search.toLowerCase()) || (p.description || "").toLowerCase().includes(search.toLowerCase())).sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -1431,7 +1382,7 @@ function CapitalProjectsView({ bankTxns, capitalProjects, setCapitalProjects }) 
                   <tr key={t.id}>
                     <td className="mono" style={{ fontSize: 11, color: "var(--text3)" }}>{t.date}</td>
                     <td style={{ fontSize: 12 }}>{t.description}</td>
-                    <td className="r mono" style={{ fontWeight: 700 }}>{fmt(t.debit)}</td>
+                    <td className="r mono" style={{ fontWeight: 700 }}>{fmt(t.left)}{t.left < t.debit - EPS && <div style={{ fontWeight: 400, fontSize: 10.5, color: "var(--text3)" }}>of {fmt(t.debit)}</div>}</td>
                     <td className="r"><button className="btn btn-primary btn-sm" onClick={() => linkBankTxn(linkTxnModalFor, t)}>Link</button></td>
                   </tr>
                 ))}
@@ -1495,7 +1446,7 @@ function AddCapitalPaymentModal({ project, onClose, onSave }) {
 }
 
 // ── BANK STATEMENT GROUPING VIEW ─────────────────────────────────────────────
-function CounterpartyNameInput({ rawKeys, currentLabel, placeholder, onSave }) {
+function CounterpartyNameInput({ rawKeys, currentLabel, placeholder, onSave, list }) {
   const [val, setVal] = useState(currentLabel || "");
 
   useEffect(() => {
@@ -1523,18 +1474,23 @@ function CounterpartyNameInput({ rawKeys, currentLabel, placeholder, onSave }) {
       onBlur={commit}
       onKeyDown={handleKeyDown}
       title="Press Enter or click outside to save"
+      list={list}
     />
   );
 }
 
-function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setBankTxns, bankLabels, setBankLabels, capitalItems, setCapitalItems, setExpenses, setPartnerCashbook }) {
+function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setBankTxns, bankLabels, labelBank, books, known, goTo }) {
+  const { role } = useAuth();
+  const [preview, setPreview] = useState(null);
+  const doubles = useDoubles(bankTxns);
   const [sheet, setSheet] = useState(null);
-  const [map, setMap] = useState({ dateCol:"", descCol:"", mode:"separate", debitCol:"", creditCol:"", amountCol:"" });
+  const [map, setMap] = useState({ dateCol:"", descCol:"", mode:"separate", debitCol:"", creditCol:"", amountCol:"", refCol:"", balCol:"" });
   const [search, setSearch] = useState("");
   const [unlabeledOnly, setUnlabeledOnly] = useState(false);
   const [expanded, setExpanded] = useState(null);
 
   async function onFile(e) {
+    setPreview(null);
     const file = e.target.files[0];
     if (!file) return;
     e.target.value = "";
@@ -1543,7 +1499,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
       try {
         const parsedSheet = await parsePdfStatement(file);
         setSheet(parsedSheet);
-        setMap({ dateCol: "Date", descCol: "Narration", mode: "separate", debitCol: "Withdrawal Amt", creditCol: "Deposit Amt", amountCol: "" });
+        setMap({ dateCol: "Date", descCol: "Narration", mode: "separate", debitCol: "Withdrawal Amt", creditCol: "Deposit Amt", amountCol: "", refCol: "Chq/Ref No", balCol: "Closing Balance" });
       } catch (err) { notify("PDF Error: " + err.message); }
       return;
     }
@@ -1551,27 +1507,29 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
     const reader = new FileReader();
     reader.onload = ev => {
       try {
-        const wb = XLSX.read(ev.target.result, { type: "array" });
+        const wb = XLSX.read(ev.target.result, { type: "array", raw: true }); // raw: a CSV date 03/12/26 must not turn into 12 March
         const ws = wb.Sheets[wb.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json(ws, { defval: "" });
-        const headers = Object.keys(rows[0] || {});
+        const { headers, rows } = toTable(XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", raw: true }));
+        if (!rows.length) return notify("This file has no transactions in it.", "err");
         setSheet({ headers, rows, fileName: file.name });
         setMap({
-          dateCol: guessCol(headers, ["date"]),
-          descCol: guessCol(headers, ["narration", "description", "particular"]),
+          dateCol: guessCol(headers, ["txn date", "transaction date", "tran date", "date"]),
+          descCol: guessCol(headers, ["narration", "description", "particular", "remark", "detail"]),
           mode: "separate",
           debitCol: guessCol(headers, ["debit", "withdrawal"]),
           creditCol: guessCol(headers, ["credit", "deposit"]),
           amountCol: guessCol(headers, ["amount"]),
+          refCol: guessCol(headers, ["ref", "utr", "chq", "cheque"]),
+          balCol: guessCol(headers, ["balance"]),
         });
       } catch (err) { notify("File read error: " + err.message); }
     };
     reader.readAsArrayBuffer(file);
   }
 
-  async function importRows() {
+  function checkRows() {
     if (!sheet || !map.dateCol || !map.descCol) return notify("Select required mapping columns");
-    const parsed = sheet.rows.map(r => {
+    const all = sheet.rows.map(r => {
       const date = parseBankDate(r[map.dateCol]);
       const description = String(r[map.descCol] || "").trim();
       let debit = 0, credit = 0;
@@ -1582,70 +1540,36 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
         const a = parseAmt(r[map.amountCol]);
         if (String(r[map.amountCol]).includes("-")) debit = a; else credit = a;
       }
-      return { date, description, debit, credit, key: normalizeDesc(description) };
-    }).filter(r => r.date && r.description && (r.debit > 0 || r.credit > 0));
+      const bal = map.balCol ? parseFloat(String(r[map.balCol]).replace(/[₹,\s]/g, "")) : NaN;
+      return { date, description, debit, credit, key: normalizeDesc(description), refNo: map.refCol ? cleanRef(r[map.refCol]) : "", balance: isNaN(bal) ? null : bal };
+    }).filter(r => r.description && (r.debit > 0) !== (r.credit > 0));
+    const parsed = all.filter(r => r.date);
+    if (!parsed.length) return notify("No transactions could be read. Check the columns.", "err");
+    setPreview({ rows: parsed, leftOut: all.length - parsed.length });
+  }
 
-    try {
-      const res = await db.importBankBatch(sheet.fileName, parsed);
-      setBankBatches(bs => [res.batch, ...bs]);
-      setBankTxns(txs => [...txs, ...res.txns]);
-      setSheet(null);
-      const skipped = parsed.length - res.txns.length;
-      notify(`Imported ${res.txns.length} transactions.` + (skipped > 0 ? ` ${skipped} skipped: same date, narration and amount as one already saved. If two were genuinely separate, check them against the bank balance.` : ""));
-    } catch (err) { notify(err.message); }
+  function imported(res, fixed) {
+    if (res.batch) setBankBatches(bs => [res.batch, ...bs]);
+    setBankTxns(txs => [...txs.map(t => fixed[t.id] ? { ...t, date: fixed[t.id] } : t), ...res.txns]);
+    setSheet(null); setPreview(null);
   }
 
   async function updateLabel(rawKeys, patch) {
     try {
-      await db.updateBankLabels(rawKeys, patch);
-      setBankLabels(bl => {
-        const next = { ...bl };
-        rawKeys.forEach(k => { next[k] = { ...next[k], ...patch }; });
-        return next;
-      });
-      // Note: tagging a counterparty here as capital_* (or "owner", or any vendor
-      // type) does NOT write a row into capitalItems/expenses/partnerCashbook.
-      // Capital & Infra, Expenses, and Partners & Capital each derive their
-      // bank-tagged rows live from bankTxns + bankLabels on every render (see
-      // useCounterpartyGroups) — so the label change shows up there immediately,
-      // and a transaction is never double-counted once as a live bank row and
-      // again as a persisted manual entry with the same amount.
+      // A name the books already know brings its type along, and joins the group of that name
+      if (patch.label && !patch.type) {
+        patch = { ...patch, label: known[patch.label.toLowerCase()]?.name || patch.label };
+        const same = books.groups.find(g => g.named && g.mergeKey === patch.label.toLowerCase() && g.type !== "unlabeled"), cur = bankLabels[rawKeys[0]]?.type || "unlabeled";
+        const type = same?.type || (cur === "unlabeled" ? known[patch.label.toLowerCase()]?.type : null);
+        if (type && type !== cur) patch = { ...patch, type };
+      }
+      await labelBank(rawKeys, patch);
     } catch (err) { notify(err.message); }
   }
 
-  async function logCashbook(t, partnerName, type, accountType) {
-    try {
-      const entry = await db.logPartnerCashbookEntry(t, partnerName, type, accountType);
-      setPartnerCashbook(cb => [entry, ...cb]);
-      notify(`Logged ${type} of ${fmt(entry.amount)} for ${partnerName}`);
-    } catch (err) { notify(err.message); }
-  }
-
-  const groups = useMemo(() => {
-    const m = {};
-    bankTxns.forEach(t => {
-      if (!m[t.key]) m[t.key] = { key: t.key, txns: [], totalDebit: 0, totalCredit: 0 };
-      m[t.key].txns.push(t); m[t.key].totalDebit += t.debit; m[t.key].totalCredit += t.credit;
-    });
-    return Object.values(m).map(g => ({
-      ...g,
-      label: bankLabels[g.key]?.label || "",
-      type: bankLabels[g.key]?.type || "unlabeled",
-    }));
-  }, [bankTxns, bankLabels]);
-
-  const mergedGroups = useMemo(() => {
-    const m = {};
-    groups.forEach(g => {
-      const mergeKey = g.label.trim() ? g.label.trim().toLowerCase() : `__raw__${g.key}`;
-      if (!m[mergeKey]) m[mergeKey] = { mergeKey, label: g.label, type: g.type, rawKeys: [], txns: [], totalDebit: 0, totalCredit: 0 };
-      m[mergeKey].rawKeys.push(g.key);
-      m[mergeKey].txns.push(...g.txns);
-      m[mergeKey].totalDebit += g.totalDebit;
-      m[mergeKey].totalCredit += g.totalCredit;
-    });
-    return Object.values(m).sort((a,b) => (b.totalDebit + b.totalCredit) - (a.totalDebit + a.totalCredit));
-  }, [groups]);
+  const mergedGroups = useMemo(() => books.groups.map(g => ({ ...g, label: g.named ? g.label : "" })).sort((a, b) => (b.totalDebit + b.totalCredit) - (a.totalDebit + a.totalCredit)), [books]);
+  const TAB = { owner: ["partners", "Partners"], loan: ["loans", "Loans"], asset: ["capital", "Capital & Infra"], customer: ["salesinvoices", "Customer receipt"] };
+  const where = t => { const own = TAB[books.classOf[t.id]], u = books.uses[String(t.id)] || []; return [...(own ? [{ tab: own[0], text: own[1] }] : []), ...u.filter(x => !(own && x.tab === own[0] && x.tab !== "capital" && x.tab !== "salesinvoices"))]; };
 
   const filtered = mergedGroups.filter(g => {
     if (unlabeledOnly && g.label) return false;
@@ -1661,13 +1585,13 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
     <div>
       <div className="config-card">
         <h3>Import Net-Banking Statement</h3>
-        {!sheet ? (
+        {preview ? <ImportPreview fileName={sheet.fileName} rows={preview.rows} leftOut={preview.leftOut} bankTxns={bankTxns} onDone={imported} onCancel={() => setPreview(null)} /> : !sheet ? (
           <div style={{ display:"flex", alignItems:"center", gap:14, flexWrap:"wrap" }}>
             <label className="btn btn-primary" style={{ cursor:"pointer" }}>
               Choose PDF / CSV / XLSX File
               <input type="file" accept=".pdf,.csv,.xlsx,.xls" onChange={onFile} style={{ display:"none" }} />
             </label>
-            <span style={{ fontSize:11.5, color:"var(--text3)" }}>Bank statement PDF (HDFC tested) or CSV/XLSX export from net-banking.</span>
+            <span style={{ fontSize:11.5, color:"var(--text3)" }}>Bank statement PDF (HDFC tested) or CSV/XLSX export from net-banking. You see what is new before anything is saved.</span>
           </div>
         ) : (
           <div>
@@ -1675,16 +1599,21 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
             <div className="config-row">
               <FG label="Date Column"><select value={map.dateCol} onChange={e => setMap({ ...map, dateCol: e.target.value })}>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
               <FG label="Description Column"><select value={map.descCol} onChange={e => setMap({ ...map, descCol: e.target.value })}>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
-              <FG label="Debit Column"><select value={map.debitCol} onChange={e => setMap({ ...map, debitCol: e.target.value })}>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
-              <FG label="Credit Column"><select value={map.creditCol} onChange={e => setMap({ ...map, creditCol: e.target.value })}>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
+              <FG label="Debit Column"><select value={map.debitCol} onChange={e => setMap({ ...map, debitCol: e.target.value })}><option value="">Not in this file</option>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
+              <FG label="Credit Column"><select value={map.creditCol} onChange={e => setMap({ ...map, creditCol: e.target.value })}><option value="">Not in this file</option>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
+              <FG label="Reference Number"><select value={map.refCol} onChange={e => setMap({ ...map, refCol: e.target.value })}><option value="">Not in this file</option>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
+              <FG label="Closing Balance"><select value={map.balCol} onChange={e => setMap({ ...map, balCol: e.target.value })}><option value="">Not in this file</option>{sheet.headers.map(h => <option key={h} value={h}>{h}</option>)}</select></FG>
             </div>
             <div style={{ display:"flex", gap:10, marginTop:14 }}>
               <button className="btn btn-ghost" onClick={() => setSheet(null)}>Cancel</button>
-              <button className="btn btn-primary" onClick={importRows}>Import Transactions</button>
+              <button className="btn btn-primary" onClick={checkRows}>Check for duplicates</button>
             </div>
           </div>
         )}
       </div>
+
+      <DoublesPanel {...doubles} books={books} bankLabels={bankLabels} canEdit={canWrite(role)} onLabel={labelBank} onRemoved={gone => setBankTxns(ts => ts.filter(t => !gone.has(t.id)))} />
+      <datalist id="known-names">{Object.values(known).map(x => <option key={x.name} value={x.name} />)}</datalist>
 
       <div className="stats-grid">
         <StatCard label="Total Transactions" value={bankTxns.length} sub={`${bankBatches.length} file(s)`} color="blue" />
@@ -1718,6 +1647,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
                         currentLabel={g.label}
                         placeholder={g.rawKeys[0]}
                         onSave={updateLabel}
+                        list="known-names"
                       />
                     </FG>
                     <FG label="Type / Category Routing">
@@ -1745,7 +1675,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
                 {expanded === g.mergeKey && (
                   <div className="table-wrap" style={{ marginTop:10 }}>
                     <table>
-                      <thead><tr><th>Date</th><th>Narration</th><th className="r">Debit</th><th className="r">Credit</th><th className="r">Actions</th></tr></thead>
+                      <thead><tr><th>Date</th><th>Narration</th><th className="r">Debit</th><th className="r">Credit</th><th>Shown in</th></tr></thead>
                       <tbody>
                         {g.txns.sort((a,b) => b.date.localeCompare(a.date)).map(t => (
                           <tr key={t.id}>
@@ -1753,13 +1683,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
                             <td style={{ fontSize:12 }}>{t.description}</td>
                             <td className="r mono" style={{ fontSize:11, color:"var(--red)" }}>{t.debit > 0 ? fmt(t.debit) : "—"}</td>
                             <td className="r mono" style={{ fontSize:11, color:"var(--green)" }}>{t.credit > 0 ? fmt(t.credit) : "—"}</td>
-                            <td className="r">
-                              <div style={{ display:"flex", gap:4, justifyContent:"flex-end" }}>
-                                {t.credit > 0 && g.type === "owner" && (
-                                  <button className="btn btn-primary btn-sm" onClick={() => logCashbook(t, g.label || g.key, "Capital Infusion", "capital")}>+ Equity</button>
-                                )}
-                              </div>
-                            </td>
+                            <td><div style={{ display:"flex", gap:4, flexWrap:"wrap" }}>{where(t).map((u, i) => <button key={i} className="btn btn-ghost btn-sm" onClick={() => goTo(u.tab)}>{u.text}</button>)}{!where(t).length && <span style={{ fontSize: 11, color: "var(--text3)" }}>{t.debit > 0 ? "Running costs" : "Other receipts"}</span>}</div></td>
                           </tr>
                         ))}
                       </tbody>
@@ -1775,59 +1699,6 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
   );
 }
 
-// Shared loan picture (Loans tab + Balance Sheet): who lent what, what's been repaid, what's outstanding.
-function useLoanLedger(bankTxns, bankLabels, loanEntries, partnerCashbook) {
-  const groups = useCounterpartyGroups(bankTxns, bankLabels);
-  const legacy = useMemo(() => groups.filter(g => g.type === "loan"), [groups]);
-  const legacyTxnIds = useMemo(() => new Set(legacy.flatMap(g => g.txns.map(t => String(t.id)))), [legacy]);
-  const markedIds = useMemo(() => new Set((loanEntries || []).filter(e => e.bankTxnId != null).map(e => String(e.bankTxnId))), [loanEntries]);
-
-  // Partners = owner-tagged bank counterparties + anyone with a partner cashbook entry.
-  const partnerNames = useMemo(() => {
-    const m = {};
-    groups.forEach(g => { if (g.type === "owner") m[normVendor(g.label)] = g.label; });
-    (partnerCashbook || []).forEach(e => { const n = (e?.partnerName || "").trim(); if (n && !m[normVendor(n)]) m[normVendor(n)] = n; });
-    return Object.values(m).sort((a, b) => a.localeCompare(b));
-  }, [groups, partnerCashbook]);
-  const partnerSet = useMemo(() => new Set(partnerNames.map(normVendor)), [partnerNames]);
-
-  const lenders = useMemo(() => {
-    const m = {};
-    const get = name => {
-      const n = (name || "").trim() || "Unnamed lender";
-      const k = n.toLowerCase();
-      if (!m[k]) m[k] = { name: n, received: 0, direct: 0, repaid: 0 };
-      return m[k];
-    };
-    legacy.forEach(g => { const l = get(g.label); l.received += g.totalCredit; l.repaid += g.totalDebit; });
-    (loanEntries || []).forEach(e => {
-      const l = get(e.lender);
-      if (e.kind === "received") l.received += e.amount;
-      else if (e.kind === "direct") l.direct += e.amount;
-      else l.repaid += e.amount;
-    });
-    return Object.values(m)
-      .map(l => ({ ...l, isPartner: partnerSet.has(normVendor(l.name)), outstanding: l.received + l.direct - l.repaid }))
-      .sort((a, b) => b.outstanding - a.outstanding);
-  }, [legacy, loanEntries, partnerSet]);
-
-  const tot = lenders.reduce((a, l) => ({ received: a.received + l.received, direct: a.direct + l.direct, repaid: a.repaid + l.repaid, outstanding: a.outstanding + l.outstanding }), { received: 0, direct: 0, repaid: 0, outstanding: 0 });
-  const bankOut = lenders.filter(l => !l.isPartner).reduce((s, l) => s + l.outstanding, 0);
-  const partnerOut = lenders.filter(l => l.isPartner).reduce((s, l) => s + l.outstanding, 0);
-
-  // Partner cashbook entries that were marked as loans are already counted as partner equity,
-  // so the Balance Sheet moves them out of equity and into liabilities.
-  const cbMarkedByPartner = useMemo(() => {
-    const m = {};
-    (loanEntries || []).filter(e => e.kind === "received" && String(e.bankTxnId || "").startsWith("cb:")).forEach(e => {
-      const k = normVendor(e.lender); m[k] = (m[k] || 0) + e.amount;
-    });
-    return m;
-  }, [loanEntries]);
-
-  return { groups, legacy, legacyTxnIds, markedIds, partnerNames, partnerSet, lenders, tot, bankOut, partnerOut, cbMarkedByPartner };
-}
-
 // ── Loans: money borrowed (from a bank or anyone else) and what's been repaid ──
 //  received  = a bank-statement credit you mark as a loan
 //  direct    = the lender paid a vendor directly (not through your bank); added by hand and
@@ -1840,11 +1711,13 @@ const LOAN_KINDS = {
   repayment: { label: "Repayment", badge: "amber" },
 };
 
-function LoansView({ bankTxns, bankLabels, partnerCashbook, loanEntries, setLoanEntries, loanStatus, vendorProjects, setProjectPayments }) {
+function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, setLoanEntries, loanStatus, vendorProjects, setProjectPayments }) {
   const [modal, setModal] = useState(null); // "mark" | "partner" | "direct" | "repay"
   const [editing, setEditing] = useState(null);
   const ready = loanStatus?.ready !== false;
-  const { legacy, legacyTxnIds, markedIds, partnerNames, lenders, tot, bankOut, partnerOut } = useLoanLedger(bankTxns, bankLabels, loanEntries, partnerCashbook);
+  const { legacy, legacyTxnIds, markedIds, partnerNames, lenders } = books;
+  const sumOf = (k, l = lenders) => l.reduce((a, x) => a + x[k], 0), tot = { received: sumOf("received"), direct: sumOf("direct"), repaid: sumOf("repaid"), outstanding: sumOf("outstanding") };
+  const bankOut = sumOf("outstanding", lenders.filter(l => !l.isPartner)), partnerOut = sumOf("outstanding", lenders.filter(l => l.isPartner));
   const lenderNames = [...new Set([...lenders.map(l => l.name), ...partnerNames])];
   const vendorNames = useMemo(() => [...new Set((vendorProjects || []).map(p => p.vendorName).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [vendorProjects]);
 
@@ -1922,7 +1795,7 @@ function LoansView({ bankTxns, bankLabels, partnerCashbook, loanEntries, setLoan
   async function saveRepayment(d) {
     if (!d.lender.trim()) return notify("Enter the lender's name.");
     if (!(+d.amount > 0)) return notify("Enter an amount greater than zero.");
-    if (await addEntry({ date: d.date, kind: "repayment", lender: d.lender, amount: d.amount, note: d.note })) setModal(null);
+    if (await addEntry({ date: d.date, kind: "repayment", lender: d.lender, amount: d.amount, note: d.note, bankTxnId: d.bankTxnId || null })) setModal(null);
   }
 
   async function removeEntry(e) {
@@ -2011,11 +1884,11 @@ function LoansView({ bankTxns, bankLabels, partnerCashbook, loanEntries, setLoan
         </table>
       </div>
 
-      {modal === "mark" && <MarkLoanReceiptModal bankTxns={bankTxns} bankLabels={bankLabels} hidden={id => legacyTxnIds.has(id) || markedIds.has(id)} lenderNames={lenderNames} onMark={markReceipt} onClose={() => setModal(null)} />}
+      {modal === "mark" && <MarkLoanReceiptModal bankTxns={bankTxns} bankLabels={bankLabels} hidden={id => legacyTxnIds.has(String(id)) || markedIds.has(String(id))} lenderNames={lenderNames} onMark={markReceipt} onClose={() => setModal(null)} />}
       {modal === "partner" && <MarkPartnerLoanModal cashbook={partnerCashbook} hidden={id => markedIds.has(id)} onMark={markPartnerEntry} onClose={() => setModal(null)} />}
       {editing && <EditLoanEntryModal entry={editing} lenderNames={lenderNames} vendorNames={vendorNames} projects={vendorProjects || []} onSave={d => saveEdit(editing, d)} onClose={() => setEditing(null)} />}
       {modal === "direct" && <LoanDirectModal lenderNames={lenderNames} vendorNames={vendorNames} projects={vendorProjects || []} onSave={saveDirect} onClose={() => setModal(null)} />}
-      {modal === "repay" && <LoanRepaymentModal lenderNames={lenderNames} onSave={saveRepayment} onClose={() => setModal(null)} />}
+      {modal === "repay" && <LoanRepaymentModal debits={bankTxns.filter(t => t.debit > 0 && !legacyTxnIds.has(String(t.id)) && !markedIds.has(String(t.id)) && ["cost", "owner"].includes(books.classOf[t.id]))} lenderNames={lenderNames} onSave={saveRepayment} onClose={() => setModal(null)} />}
     </div>
   );
 }
@@ -2175,13 +2048,15 @@ function LoanDirectModal({ lenderNames, vendorNames, projects, onSave, onClose }
   );
 }
 
-function LoanRepaymentModal({ lenderNames, onSave, onClose }) {
-  const [f, setF] = useState({ date: today(), lender: lenderNames[0] || "", amount: "", note: "" });
+function LoanRepaymentModal({ debits = [], lenderNames, onSave, onClose }) {
+  const [f, setF] = useState({ date: today(), lender: lenderNames[0] || "", amount: "", note: "", bankTxnId: "" });
   const set = k => v => setF(x => ({ ...x, [k]: v }));
   return (
     <Modal title="Record a loan repayment" onClose={onClose}
       foot={<><button className="btn btn-ghost" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={() => onSave(f)}>Save</button></>}>
       <datalist id="loan-lenders-r">{lenderNames.map(n => <option key={n} value={n} />)}</datalist>
+      <div className="form-row"><FG label="Paid from the bank" note="Pick the bank entry so it is counted as a repayment and not as a cost too."><select value={f.bankTxnId} onChange={e => { const t = debits.find(x => String(x.id) === e.target.value); setF(x => ({ ...x, bankTxnId: e.target.value, ...(t ? { date: t.date, amount: String(t.debit), note: x.note || t.description } : {}) })); }}>
+        <option value="">Not on the bank statement (cash)</option>{[...debits].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 200).map(t => <option key={t.id} value={t.id}>{t.date} · {fmt(t.debit)} · {t.description.slice(0, 45)}</option>)}</select></FG></div>
       <div className="form-row cols-2">
         <FG label="Date"><input type="date" value={f.date} onChange={e => set("date")(e.target.value)} /></FG>
         <FG label="Amount (₹) *"><input type="number" value={f.amount} onChange={e => set("amount")(e.target.value)} /></FG>
@@ -2194,7 +2069,7 @@ function LoanRepaymentModal({ lenderNames, onSave, onClose }) {
 }
 
 
-function PartnersCapitalDashboard({ bankTxns, bankLabels, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, loanEntries, setLoanEntries, loanStatus }) {
+function PartnersCapitalDashboard({ books, projectPayments, expenses, capitalItems, bankTxns, bankLabels, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, loanEntries, setLoanEntries, loanStatus }) {
   const [editingTxn, setEditingTxn] = useState(null);
   const [activeTab, setActiveTab] = useState("overview");
   const [selectedPartner, setSelectedPartner] = useState("All");
@@ -2202,63 +2077,12 @@ function PartnersCapitalDashboard({ bankTxns, bankLabels, partnerCashbook, setPa
   const [openActionModal, setOpenActionModal] = useState(null);
   const [selectedPartnerForStmt, setSelectedPartnerForStmt] = useState(null);
 
-  const allBankGroups = useCounterpartyGroups(bankTxns, bankLabels);
-
-  const bankPartnerGroups = useMemo(() => {
-    const merged = {};
-    allBankGroups.forEach(g => {
-      if (g.type !== "owner") return;
-      merged[g.label.toLowerCase()] = { displayName: g.label, totalDebit: g.totalDebit, totalCredit: g.totalCredit, txns: g.txns };
-    });
-    return merged;
-  }, [allBankGroups]);
-
-  const partners = useMemo(() => {
-    const s = new Set();
-    Object.values(bankPartnerGroups).forEach(g => s.add(g.displayName));
-    (partnerCashbook || []).forEach(e => {
-      if (e && e.partnerName) s.add(e.partnerName.trim());
-    });
-    return Array.from(s);
-  }, [bankPartnerGroups, partnerCashbook]);
+  const partners = books.partnerNames;
 
   // Receipts / cashbook entries marked as loans on the Loans tab are loans, not capital.
   const loanMarked = useMemo(() => new Set((loanEntries || []).filter(l => l.kind === "received" && l.bankTxnId != null).map(l => String(l.bankTxnId))), [loanEntries]);
 
-  const partnerSummaries = useMemo(() => {
-    return partners.map(name => {
-      const bankGroup = bankPartnerGroups[name.toLowerCase()] || { totalCredit: 0, totalDebit: 0, txns: [] };
-
-      const cashbookRecords = (partnerCashbook || []).filter(
-        e => e && e.partnerName && e.partnerName.trim().toLowerCase() === name.toLowerCase()
-      );
-
-      const isLoan = e => loanMarked.has(`cb:${e.id}`);
-      const manualInfusions = cashbookRecords
-        .filter(e => !e.bankTxnId && !isLoan(e) && (e.accountType === "capital" || e.type === "Capital Infusion"))
-        .reduce((sum, e) => sum + (+e.amount || 0), 0);
-
-      const manualDrawings = cashbookRecords
-        .filter(e => !e.bankTxnId && e.type === "Drawings")
-        .reduce((sum, e) => sum + (+e.amount || 0), 0);
-
-      const cashSpentOnSite = cashbookRecords
-        .filter(e => !isLoan(e) && (e.type === "Direct Cash Expense" || e.type === "Expense Reimbursement"))
-        .reduce((sum, e) => sum + (+e.amount || 0), 0);
-
-      const loanBank = (bankGroup.txns || []).filter(t => loanMarked.has(String(t.id))).reduce((sum, t) => sum + (+t.credit || 0), 0);
-      const loanCash = cashbookRecords
-        .filter(e => isLoan(e) && !/draw|withdraw|repay/i.test(e.type || ""))
-        .reduce((sum, e) => sum + (+e.amount || 0), 0);
-      const loansGiven = loanBank + loanCash;
-
-      const capitalInjected = bankGroup.totalCredit - loanBank + manualInfusions;
-      const drawingsTaken = bankGroup.totalDebit + manualDrawings;
-      const netStanding = (capitalInjected + cashSpentOnSite + loansGiven) - drawingsTaken;
-
-      return { name, capitalInjected, cashSpentOnSite, loansGiven, drawingsTaken, netStanding };
-    }).sort((a, b) => b.capitalInjected - a.capitalInjected);
-  }, [partners, bankPartnerGroups, partnerCashbook, loanMarked]);
+  const partnerSummaries = books.partners;
 
   const totalCapitalAll = partnerSummaries.reduce((s, p) => s + p.capitalInjected, 0);
   const totalCashSpentAll = partnerSummaries.reduce((s, p) => s + p.cashSpentOnSite, 0);
@@ -2334,12 +2158,20 @@ function PartnersCapitalDashboard({ bankTxns, bankLabels, partnerCashbook, setPa
   }
 
   async function deleteTxn(entry) {
-    const extra = entry.type === "Direct Cash Expense" ? "\n\nThe expense this cash payment created is NOT deleted; remove it separately if needed." : "";
+    // The cost that was booked together with this payment goes with it, unless a vendor project uses it
+    const same = x => x.paidByPartner && !x.bankTxnId && normVendor(x.paidByPartner) === normVendor(entry.partnerName) && x.date === entry.entryDate && Math.abs(x.amount - entry.amount) < EPS && (entry.remarks || "").includes(x.description || "\u0000");
+    const exp = entry.type === "Direct Cash Expense" ? (expenses || []).find(same) : null, cap = entry.type === "Direct Cash Expense" && !exp ? (capitalItems || []).find(same) : null, twin = exp || cap;
+    const linked = twin && (projectPayments || []).some(x => String((exp ? x.expenseId : x.capitalItemId) ?? "") === String(twin.id));
+    const extra = !twin ? "" : linked ? "\n\nIts cost is linked to a vendor project, so that stays. Remove it there first if it is wrong too." : `\n\nThe ${cap ? "asset" : "expense"} booked with it is deleted too.`;
     if (!confirm(`Delete this ${entry.type} of ${fmt(entry.amount)} for ${entry.partnerName}?${extra}`)) return;
     try {
       const existing = loanForEntry(entry);
       if (existing) { await loansdb.deleteLoanEntry(existing.id); setLoanEntries(es => es.filter(x => x.id !== existing.id)); }
       await db.deletePartnerCashbookEntry(entry.id);
+      if (twin && !linked) {
+        if (exp) { await db.deleteExpense(exp.id); setExpenses(xs => xs.filter(x => x.id !== exp.id)); }
+        else { await db.deleteCapitalItem(cap.id); setCapitalItems(xs => xs.filter(x => x.id !== cap.id)); }
+      }
       setPartnerCashbook(prev => (prev || []).filter(x => x.id !== entry.id));
     } catch (err) { notify(err.message); }
   }
@@ -2348,10 +2180,9 @@ function PartnersCapitalDashboard({ bankTxns, bankLabels, partnerCashbook, setPa
     const list = [];
     (bankTxns || []).forEach(t => {
       if (!t) return;
-      const k = t.key || t.group_key || (t.description ? normalizeDesc(t.description) : "");
-      const meta = (bankLabels || {})[k];
-      if (meta && meta.type === "owner" && meta.label) {
-        const pName = meta.label.trim();
+      const g = books.groupOf[t.id];
+      if (g?.type === "owner") {
+        const pName = g.label;
         if (selectedPartner === "All" || pName.toLowerCase() === selectedPartner.toLowerCase()) {
           list.push({
             id: `bank-${t.id}`,
@@ -2386,7 +2217,7 @@ function PartnersCapitalDashboard({ bankTxns, bankLabels, partnerCashbook, setPa
       }
     });
     return list.sort((a, b) => (b.entryDate || "").localeCompare(a.entryDate || ""));
-  }, [bankTxns, bankLabels, partnerCashbook, selectedPartner, loanMarked]);
+  }, [bankTxns, books, partnerCashbook, selectedPartner, loanMarked]);
 
   return (
     <div>
@@ -2653,129 +2484,57 @@ function EditPartnerTxnModal({ entry, partners, isLoan, loanReady, onSave, onClo
 }
 
 // ── BALANCE SHEET VIEW ─────────────────────────────────────────────────────
-function BalanceSheetView({ capitalItems, bankTxns, bankLabels, partnerCashbook, purchases, expenses, loanEntries }) {
-  const loanLedger = useLoanLedger(bankTxns, bankLabels, loanEntries, partnerCashbook);
-  const bankLoansOut = loanLedger.lenders.filter(l => !l.isPartner).reduce((s, l) => s + Math.max(0, l.outstanding), 0);
-  const partnerLoansOut = loanLedger.lenders.filter(l => l.isPartner).reduce((s, l) => s + Math.max(0, l.outstanding), 0);
-  const fixedAssets = useMemo(() => {
-    return (capitalItems || []).reduce((acc, c) => {
-      acc[c.category] = (acc[c.category] || 0) + (c.amount || 0);
-      return acc;
-    }, {});
-  }, [capitalItems]);
-  const totalFixedAssets = Object.values(fixedAssets).reduce((s, a) => s + a, 0);
-
-  const bankBalance = useMemo(() => {
-    return (bankTxns || []).reduce((s, t) => s + ((t.credit || 0) - (t.debit || 0)), 0);
-  }, [bankTxns]);
-
-  const totalCurrentAssets = bankBalance > 0 ? bankBalance : 0;
-  const totalAssets = totalFixedAssets + totalCurrentAssets;
-
-  const loanCapital = useMemo(() => {
-    return (capitalItems || []).filter(c => c.fundedBy === "loan").reduce((s, c) => s + (c.amount || 0), 0);
-  }, [capitalItems]);
-  const bankOverdraft = bankBalance < 0 ? Math.abs(bankBalance) : 0;
-  const totalLiabilities = loanCapital + bankOverdraft + bankLoansOut + partnerLoansOut;
-
-  const partnerEquity = useMemo(() => {
-    const raw = {};
-    (partnerCashbook || []).forEach(e => {
-      const delta = (e.type === "Capital Infusion" || e.type === "Direct Cash Expense" || e.type === "Expense Reimbursement") ? (e.amount || 0) : -(e.amount || 0);
-      raw[e.partnerName] = (raw[e.partnerName] || 0) + delta;
-    });
-    // Money a partner lent (marked on the Loans tab) is a liability, not equity.
-    Object.keys(raw).forEach(n => { raw[n] -= loanLedger.cbMarkedByPartner[normVendor(n)] || 0; });
-    return raw;
-  }, [partnerCashbook, loanLedger.cbMarkedByPartner]);
-  const totalPartnerEquity = Object.values(partnerEquity).reduce((s, a) => s + a, 0);
-
-  // Plant operations are no longer tracked here, so revenue is what actually hit
-  // the bank from counterparties tagged "Customer / Buyer" on the Bank Statement.
-  const bankGroups = useCounterpartyGroups(bankTxns, bankLabels);
-  const totalRevenue = bankGroups.filter(g => g.type === "customer").reduce((s, g) => s + g.totalCredit, 0);
-  const totalSpend = (purchases || []).reduce((s, p) => s + (p.taxableAmount || 0), 0) + (expenses || []).reduce((s, e) => s + (e.amount || 0), 0);
-  const retainedEarnings = totalRevenue - totalSpend;
-  const totalFinanced = totalLiabilities + totalPartnerEquity + retainedEarnings;
-
+function BalanceSheetView({ books: b, goTo }) {
+  const fixedBy = {};
+  b.assets.forEach(a => { fixedBy[a.category] = (fixedBy[a.category] || 0) + a.amount; });
+  const costName = { ...Object.fromEntries(CP_TYPES.map(t => [t.id, t.label])), unlabeled: "Bank names not labelled yet", partner_cash: "Paid in cash by partners", lender_paid: "Paid by lenders to vendors", unpaid_purchases: "Purchases still to pay" };
+  const Line = ({ label, v, tab, color }) => <div className="cost-row"><span className="cost-label">{tab ? <button className="link-btn" onClick={() => goTo(tab)}>{label}</button> : label}</span><span className="cost-val" style={{ color }}>{fmt(v)}</span></div>;
+  const Head = ({ children }) => <div style={{ fontWeight: 600, fontSize: 11, color: "var(--text3)", margin: "16px 0 8px" }}>{children}</div>;
+  const some = v => Math.abs(v) > EPS;
+  const bankLoans = b.lenders.filter(l => !l.isPartner && some(l.outstanding)), partnerLoans = b.lenders.filter(l => l.isPartner && some(l.outstanding));
+  const off = b.totalAssets - b.totalFinanced;
   return (
     <div>
       <div className="stats-grid">
-        <StatCard label="Gross Fixed Assets" value={fmt(totalFixedAssets)} color="teal" sub="Land, Civil, Plant" />
-        <StatCard label="Current Assets" value={fmt(totalCurrentAssets)} color="blue" sub="Bank balance" />
-        <StatCard label="Total Liabilities" value={fmt(totalLiabilities)} color="red" sub="Loans, debt & overdraft" />
-        <StatCard label="Partner Net Worth" value={fmt(totalPartnerEquity + retainedEarnings)} color="accent" sub="Capital + Retained P&L" />
+        <StatCard label="Gross Fixed Assets" value={fmt(b.fixed)} color="teal" sub="Same as Capital & Infra" onClick={() => goTo("capital")} />
+        <StatCard label="Bank Balance" value={fmt(b.bank)} color="blue" sub="Same as Bank Statement" onClick={() => goTo("bankstatement")} />
+        <StatCard label="Owed to Others" value={fmt(b.totalOwed)} color="red" sub="Loans and suppliers" onClick={() => goTo("loans")} />
+        <StatCard label="Partner Net Worth" value={fmt(b.partnerEquity + b.result)} color="accent" sub="Capital + result so far" onClick={() => goTo("partners")} />
       </div>
-
+      {(b.unnamed.length > 0 || b.unmatchedSuppliers.length > 0 || some(off)) && <div className="callout callout-amber" style={{ marginBottom: 14 }}>
+        {some(off) && <div><b>The two sides differ by {fmt(off)}.</b> Please report this.</div>}
+        {b.unnamed.length > 0 && <div>{b.unnamed.length} bank names are not labelled yet. {fmt(b.unnamedOut)} paid to them is counted as running cost until you say what it was. <button className="btn btn-ghost btn-sm" onClick={() => goTo("bankstatement")}>Label them</button></div>}
+        {b.unmatchedSuppliers.length > 0 && <div>Purchases from {b.unmatchedSuppliers.map(x => x.name).join(", ")} ({fmt(b.unmatchedSuppliers.reduce((a, x) => a + x.billed, 0))}) are left out, because no payment is matched to that name.</div>}
+      </div>}
       <div className="two-col">
         <div className="report-section">
-          <h3>Assets (Gross Block & Cash)</h3>
-          <div style={{ fontWeight:600, fontSize:11, color:"var(--text3)", margin:"10px 0" }}>FIXED INFRASTRUCTURE ASSETS (CAPEX)</div>
-          {Object.entries(fixedAssets).map(([cat, amt]) => (
-            <div key={cat} className="cost-row">
-              <span className="cost-label" style={{ textTransform:"capitalize" }}>{cat}</span>
-              <span className="cost-val">{fmt(amt)}</span>
-            </div>
-          ))}
-
-          <div style={{ fontWeight:600, fontSize:11, color:"var(--text3)", margin:"16px 0 8px" }}>CURRENT ASSETS</div>
-          <div className="cost-row">
-            <span className="cost-label">Operating Bank Balance</span>
-            <span className="cost-val" style={{ color: bankBalance >= 0 ? "var(--green)" : "var(--amber)" }}>{bankBalance >= 0 ? fmt(bankBalance) : "₹0.00"}</span>
-          </div>
-          <div className="cost-row grand">
-            <span className="cost-label">Total Assets Base</span>
-            <span className="cost-val accent">{fmt(totalAssets)}</span>
-          </div>
+          <h3>What the firm has</h3>
+          <Head>FIXED ASSETS (AT COST)</Head>
+          {Object.entries(fixedBy).sort((x, y) => y[1] - x[1]).map(([c, v]) => <Line key={c} label={CAP_CATS.find(x => x.id === c)?.label || c} v={v} tab="capital" />)}
+          <Head>CURRENT ASSETS</Head>
+          <Line label="Bank balance" v={b.bank} tab="bankstatement" color={b.bank >= 0 ? "var(--green)" : "var(--red)"} />
+          {some(b.receivable) && <Line label="Customers still to pay" v={b.receivable} tab="salesinvoices" />}
+          {some(b.tdsHeld) && <Line label="TDS deducted by buyers" v={b.tdsHeld} tab="salesinvoices" />}
+          {some(b.cashOutside) && <Line label="Cash put in or taken out, not through the bank" v={b.cashOutside} tab="partners" />}
+          <div className="cost-row grand"><span className="cost-label">Total</span><span className="cost-val accent">{fmt(b.totalAssets)}</span></div>
         </div>
-
         <div className="report-section">
-          <h3>Liabilities & Partner Net Worth</h3>
-          <div style={{ fontWeight:600, fontSize:11, color:"var(--text3)", margin:"10px 0" }}>DEBT & CURRENT LIABILITIES</div>
-          <div className="cost-row">
-            <span className="cost-label">Machinery & Project Debt</span>
-            <span className="cost-val" style={{ color:"var(--red)" }}>{fmt(loanCapital)}</span>
-          </div>
-          {bankLoansOut > 0 && (
-            <div className="cost-row">
-              <span className="cost-label">Bank & Other Loans (Loans tab)</span>
-              <span className="cost-val" style={{ color:"var(--red)" }}>{fmt(bankLoansOut)}</span>
-            </div>
-          )}
-          {partnerLoansOut > 0 && (
-            <div className="cost-row">
-              <span className="cost-label">Loans from Partners (Loans tab)</span>
-              <span className="cost-val" style={{ color:"var(--red)" }}>{fmt(partnerLoansOut)}</span>
-            </div>
-          )}
-          {bankOverdraft > 0 && (
-            <div className="cost-row">
-              <span className="cost-label">Bank Overdraft Facility</span>
-              <span className="cost-val" style={{ color:"var(--red)" }}>{fmt(bankOverdraft)}</span>
-            </div>
-          )}
-
-          <div style={{ fontWeight:600, fontSize:11, color:"var(--text3)", margin:"16px 0 8px" }}>PARTNER EQUITY & REVENUE RESERVES</div>
-          {Object.entries(partnerEquity).map(([partner, amt]) => (
-            <div key={partner} className="cost-row">
-              <span className="cost-label">{partner} (Net Standing)</span>
-              <span className="cost-val" style={{ color:"var(--accent)" }}>{fmt(amt)}</span>
-            </div>
-          ))}
-          <div className="cost-row">
-            <span className="cost-label">Receipts from Customers (bank)</span>
-            <span className="cost-val" style={{ color:"var(--green)" }}>{fmt(totalRevenue)}</span>
-          </div>
-          <div className="cost-row">
-            <span className="cost-label">Accumulated Retained Earnings</span>
-            <span className="cost-val" style={{ color: retainedEarnings >= 0 ? "var(--green)" : "var(--red)" }}>{fmt(retainedEarnings)}</span>
-          </div>
-          <div className="cost-row grand">
-            <span className="cost-label">Total Liabilities & Equity</span>
-            <span className="cost-val accent">{fmt(totalFinanced)}</span>
-          </div>
+          <h3>Where it came from</h3>
+          <Head>OWED TO OTHERS</Head>
+          {bankLoans.map(l => <Line key={l.name} label={`Loan: ${l.name}`} v={l.outstanding} tab="loans" color="var(--red)" />)}
+          {partnerLoans.map(l => <Line key={l.name} label={`Loan from partner: ${l.name}`} v={l.outstanding} tab="loans" color="var(--red)" />)}
+          {some(b.payable) && <Line label="Suppliers still to pay" v={b.payable} tab="purchases" color="var(--red)" />}
+          {!some(b.totalOwed) && <Line label="Nothing owed" v={0} />}
+          <Head>PARTNERS (AFTER DRAWINGS, WITHOUT LOANS)</Head>
+          {b.partners.map(p => <Line key={p.name} label={p.name} v={p.equity} tab="partners" color="var(--accent)" />)}
+          <Head>RESULT SO FAR</Head>
+          <Line label="Sales" v={b.sales} tab="salesinvoices" color="var(--green)" />
+          {some(b.otherReceipts) && <Line label="Other money received" v={b.otherReceipts} tab="bankstatement" color="var(--green)" />}
+          {Object.entries(b.costBy).filter(([, v]) => some(v)).sort((x, y) => y[1] - x[1]).map(([k, v]) => <Line key={k} label={`Less: ${costName[k] || k}`} v={-v} tab={k === "unpaid_purchases" ? "purchases" : k === "partner_cash" ? "partners" : k === "lender_paid" ? "loans" : "bankstatement"} color="var(--red)" />)}
+          <div className="cost-row grand"><span className="cost-label">Total</span><span className="cost-val accent">{fmt(b.totalFinanced)}</span></div>
         </div>
       </div>
+      <p style={{ fontSize: 11.5, color: "var(--text3)", marginTop: 12 }}>Every bank entry is counted once, by the name and type it has in Bank Statement. Amounts include GST, and depreciation is not taken off. This is a working view, not the audited balance sheet.</p>
     </div>
   );
 }
@@ -2866,11 +2625,18 @@ function MasterTableView({ title, noun, items, setItems, saveFn, delFn, fields, 
 }
 
 // ── DASHBOARD ─────────────────────────────────────────────────────────────────
-function DashboardView({ expenses, purchases, capitalItems, bankTxns, partnerCashbook, vendorProjects, projectPayments, goTo }) {
-  const totalCapex = (capitalItems || []).reduce((s, c) => s + (c.amount || 0), 0);
-  const bankBalance = (bankTxns || []).reduce((s, t) => s + ((t.credit || 0) - (t.debit || 0)), 0);
-  const totalPartnerCapital = (partnerCashbook || []).filter(e => e.type === "Capital Infusion").reduce((s, e) => s + (e.amount || 0), 0);
-  const totalSpend = (purchases || []).reduce((s, p) => s + (p.totalAmount || 0), 0) + (expenses || []).reduce((s, e) => s + (e.amount || 0), 0);
+function DashboardView({ books, purchases, bankTxns, partnerCashbook, vendorProjects, projectPayments, receipts, loanEntries, goTo }) {
+  const doubles = useDoubles(bankTxns).list.length;
+  const extra = (rows, key) => repeats(rows, key).reduce((a, g) => a + g.length - 1, 0);
+  const more = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const twiceP = extra(purchases, purchaseKey), twiceC = extra((partnerCashbook || []).filter(e => !e.bankTxnId), e => [e.partnerName, e.entryDate, e.type, e.amount, e.remarks].join("|").toLowerCase());
+  const twiceR = extra(receipts, r => [r.invoice_id, r.receipt_date, r.amount, r.reference].join("|")), twiceL = extra((loanEntries || []).filter(e => e.kind !== "received" || !e.bankTxnId), e => [e.kind, e.date, e.lender, e.amount, e.vendorName].join("|").toLowerCase());
+  const checks = [
+    doubles && [`${more(doubles, "bank entry looks", "bank entries look")} saved twice`, "bankstatement"], twiceP && [`${more(twiceP, "purchase looks", "purchases look")} entered twice`, "purchases"],
+    twiceC && [`${more(twiceC, "partner entry looks", "partner entries look")} entered twice`, "partners"], twiceR && [`${more(twiceR, "invoice receipt looks", "invoice receipts look")} entered twice`, "salesinvoices"], twiceL && [`${more(twiceL, "loan entry looks", "loan entries look")} entered twice`, "loans"],
+    books.unnamed.length && [`${more(books.unnamed.length, "bank name is", "bank names are")} not labelled yet (${fmt(books.unnamedOut)} paid out)`, "bankstatement"],
+    books.unmatchedSuppliers.length && [`No bank payment matched to ${books.unmatchedSuppliers.map(x => x.name).slice(0, 3).join(", ")}`, "purchases"],
+  ].filter(Boolean);
 
   const projects = useMemo(() => summarizeProjects(vendorProjects, projectPayments), [vendorProjects, projectPayments]);
   const open = projects.filter(p => p.status !== "completed" && p.status !== "cancelled");
@@ -2879,13 +2645,21 @@ function DashboardView({ expenses, purchases, capitalItems, bankTxns, partnerCas
 
   return (
     <div>
-      <div className="stats-grid-5">
-        <StatCard label="Bank Balance" value={fmt(bankBalance)} color={bankBalance >= 0 ? "green" : "red"} sub="Liquid Cash" />
-        <StatCard label="Fixed Assets Gross" value={fmt(totalCapex)} color="teal" sub="Land & Plant" />
-        <StatCard label="Partner Capital" value={fmt(totalPartnerCapital)} color="accent" sub="Contributed" />
-        <StatCard label="Spend to Date" value={fmt(totalSpend)} color="amber" sub="Purchases + expenses" />
-        <StatCard label="Vendor Dues" value={fmt(dueTotal)} color="red" sub={`${open.length} open project(s)`} />
+      <div className="stats-grid">
+        <StatCard label="Bank Balance" value={fmt(books.bank)} color={books.bank >= 0 ? "green" : "red"} sub="Bank Statement" onClick={() => goTo("bankstatement")} />
+        <StatCard label="Fixed Assets Gross" value={fmt(books.fixed)} color="teal" sub="Capital & Infra" onClick={() => goTo("capital")} />
+        <StatCard label="Partner Capital" value={fmt(books.capital)} color="accent" sub="Contributed" onClick={() => goTo("partners")} />
+        <StatCard label="Loans Outstanding" value={fmt(books.loansOut)} color="purple" sub={more(books.lenders.length, "lender", "lenders")} onClick={() => goTo("loans")} />
+        <StatCard label="Running Costs" value={fmt(books.costs)} color="amber" sub="Without assets and loans" onClick={() => goTo("balancesheet")} />
+        <StatCard label="Vendor Dues" value={fmt(dueTotal)} color="red" sub={`${open.length} open project(s)`} onClick={() => goTo("vendorprojects")} />
+        <StatCard label="Suppliers to Pay" value={fmt(books.payable)} color="red" sub="Quartz purchases" onClick={() => goTo("purchases")} />
+        <StatCard label="Customers to Pay" value={fmt(books.receivable)} color="blue" sub="Invoices less receipts" onClick={() => goTo("salesinvoices")} />
       </div>
+
+      {checks.length > 0 && <div className="config-card" style={{ borderColor: "var(--amber)" }}>
+        <h3>To check</h3>
+        {checks.map(([x, tab]) => <div key={x} style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center", padding: "7px 0", fontSize: 13 }}><span>{x}</span><button className="btn btn-ghost btn-sm" onClick={() => goTo(tab)}>Open</button></div>)}
+      </div>}
 
       <BankChart bankTxns={bankTxns} />
 
@@ -2966,7 +2740,7 @@ function summarizeProjects(projects, payments) {
 
 // Every vendor payment that exists in the ledgers, plus how much of each is
 // already linked to projects.
-function usePaymentPool(bankTxns, bankLabels, expenses, capitalItems, projectPayments) {
+function usePaymentPool(bankTxns, bankLabels, expenses, capitalItems, projectPayments, capitalProjects) {
   const bankGroups = useCounterpartyGroups(bankTxns, bankLabels);
 
   const pool = useMemo(() => {
@@ -3012,8 +2786,10 @@ function usePaymentPool(bankTxns, bankLabels, expenses, capitalItems, projectPay
       else if (p.capitalItemId != null) k = `capital-${p.capitalItemId}`;
       if (k) m[k] = (m[k] || 0) + p.amount;
     });
+    // Already used by a project in Capital & Infra
+    (capitalProjects || []).forEach(c => (c.payments || []).forEach(p => { if (p.bankTxnId != null) m[`bank-${p.bankTxnId}`] = (m[`bank-${p.bankTxnId}`] || 0) + p.amount; }));
     return m;
-  }, [projectPayments]);
+  }, [projectPayments, capitalProjects]);
 
   const items = useMemo(
     () => pool.map(x => ({ ...x, allocated: allocated[x.key] || 0, remaining: Math.max(0, x.amount - (allocated[x.key] || 0)) })),
@@ -3030,7 +2806,7 @@ function paymentSourceKey(p) {
   return null;
 }
 
-function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, suppliers, projects, setProjects, projectPayments, setProjectPayments, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, loanEntries, status }) {
+function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, suppliers, projects, setProjects, projectPayments, setProjectPayments, partnerCashbook, setPartnerCashbook, setExpenses, setCapitalItems, loanEntries, capitalProjects, status }) {
   const [tab, setTab] = useState("projects");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("open"); // open | all | <status id>
@@ -3071,7 +2847,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
     });
     return () => { active = false; };
   }, []);
-  const { items: poolItems, byKey: poolByKey } = usePaymentPool(bankTxns, bankLabels, expenses, capitalItems, projectPayments);
+  const { items: poolItems, byKey: poolByKey } = usePaymentPool(bankTxns, bankLabels, expenses, capitalItems, projectPayments, capitalProjects);
   const summarized = useMemo(() => summarizeProjects(projects, projectPayments), [projects, projectPayments]);
 
   const vendorNames = useMemo(() => {

@@ -86,7 +86,7 @@ export async function loadAll() {
   const appBankTxns = bankTxns.map(t => ({
     id: t.id, batchId: t.batch_id,
     date: t.txn_date, description: t.description,
-    debit: +t.debit, credit: +t.credit,
+    debit: +t.debit, credit: +t.credit, refNo: t.ref_no || '',
     key: t.group_key,
     source: bankBatches.find(b => b.id === t.batch_id)?.source_filename || '',
     importedAt: bankBatches.find(b => b.id === t.batch_id)?.imported_at || '',
@@ -150,7 +150,8 @@ export async function savePurchase(data) {
     invoice_no: data.invoiceNo || null, remarks: data.remarks || null,
     bank_txn_id: data.bankTxnId || null,
   };
-  const p = await q1(supabase.from('purchases').insert(row).select('*, suppliers(name)').single());
+  // An edit changes the saved purchase. It used to add a second one.
+  const p = await q1((data.id ? supabase.from('purchases').update(row).eq('id', data.id) : supabase.from('purchases').insert(row)).select('*, suppliers(name)').single());
   return {
     id: p.id, poNo: p.po_no, date: p.p_date,
     supplierId: p.supplier_id, supplierName: p.suppliers?.name || '',
@@ -320,7 +321,9 @@ export async function setPaidTo(table, id, vendorName) {
 }
 
 // ── BANK STATEMENT & PROMOTIONS ───────────────────────────────────────────────
+// `txns` are only the rows the preview found to be new (see bankMatch.js)
 export async function importBankBatch(filename, txns) {
+  if (!txns.length) return { batch: null, txns: [] };
   const batch = await q1(supabase
     .from('bank_import_batches').insert({ source_filename: filename }).select().single());
 
@@ -347,11 +350,14 @@ export async function importBankBatch(filename, txns) {
     batch: { id: batch.id, source: batch.source_filename, importedAt: batch.imported_at, count: inserted.length },
     txns: inserted.map(t => ({
       id: t.id, batchId: t.batch_id, date: t.txn_date,
-      description: t.description, debit: +t.debit, credit: +t.credit,
+      description: t.description, debit: +t.debit, credit: +t.credit, refNo: t.ref_no || '',
       key: t.group_key, source: filename, importedAt: batch.imported_at,
     }))
   };
 }
+
+export async function deleteBankTxn(id) { await must(supabase.from('bank_txns').delete().eq('id', id)); }
+export async function setBankTxnDate(id, date) { await must(supabase.from('bank_txns').update({ txn_date: date }).eq('id', id)); }
 
 export async function deleteBankBatch(batchId) {
   await must(supabase.from('bank_txns').delete().eq('batch_id', batchId));

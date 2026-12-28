@@ -126,7 +126,7 @@ function balances(invoices, receipts) {
 }
 
 // ── Sales invoices ───────────────────────────────────────────────────────────
-export function SalesInvoicesView({ bankTxns = [] }) {
+export function SalesInvoicesView({ bankTxns = [], bankLabels = {}, onLabel }) {
   const { role } = useAuth();
   const st = useStore(["settings", "customers", "invoices", "receipts", "filings"]);
   const [tab, setTab] = useState("list");
@@ -246,7 +246,7 @@ export function SalesInvoicesView({ bankTxns = [] }) {
         </div>
       )}
       {edit && <InvoiceModal value={edit} settings={st.settings} customers={st.customers} filings={st.filings} onClose={() => setEdit(null)} />}
-      {recFor && <ReceiptsModal invoice={recFor} receipts={st.receipts.filter(r => r.invoice_id === recFor.id)} bankTxns={bankTxns} onClose={() => setRecFor(null)} canEdit={canWrite(role)} />}
+      {recFor && <ReceiptsModal invoice={recFor} receipts={st.receipts.filter(r => r.invoice_id === recFor.id)} allReceipts={st.receipts} bankLabels={bankLabels} onLabel={onLabel} bankTxns={bankTxns} onClose={() => setRecFor(null)} canEdit={canWrite(role)} />}
     </>
   );
 }
@@ -441,19 +441,25 @@ function InvoiceModal({ value, settings, customers, filings, onClose }) {
   );
 }
 
-function ReceiptsModal({ invoice, receipts, bankTxns, onClose, canEdit }) {
+function ReceiptsModal({ invoice, receipts, allReceipts = [], bankLabels = {}, onLabel, bankTxns, onClose, canEdit }) {
   const [f, setF] = useState({ receipt_date: today(), amount: "", tds_by_buyer: "", mode: "bank", reference: "", bank_txn_id: "" });
   const paid = receipts.reduce((a, r) => a + +r.amount + +r.tds_by_buyer, 0);
   const balance = +invoice.grand_total - paid;
-  const credits = useMemo(() => bankTxns.filter(t => +t.credit > 0 && Math.abs(new Date(t.date) - new Date(invoice.invoice_date)) < 120 * 864e5)
-    .sort((a, b) => Math.abs(+a.credit - balance) - Math.abs(+b.credit - balance)).slice(0, 30), [bankTxns, invoice, balance]);
+  // What is left of each bank credit after the invoices it already paid, so one receipt is not used twice
+  const used = {}; allReceipts.forEach(r => { if (r.bank_txn_id) used[r.bank_txn_id] = (used[r.bank_txn_id] || 0) + +r.amount; });
+  const credits = useMemo(() => bankTxns.map(t => ({ ...t, left: Math.round((+t.credit - (used[t.id] || 0)) * 100) / 100 })).filter(t => +t.credit > 0 && t.left > 0.5 && Math.abs(new Date(t.date) - new Date(invoice.invoice_date)) < 120 * 864e5)
+    .sort((a, b) => Math.abs(a.left - balance) - Math.abs(b.left - balance)).slice(0, 30), [bankTxns, invoice, balance, allReceipts]);
   async function add() {
     const amt = +f.amount || 0, tds = +f.tds_by_buyer || 0;
     if (amt + tds <= 0) return notify("Enter the amount received", "err");
+    const tx = credits.find(t => String(t.id) === String(f.bank_txn_id));
+    if (tx && amt > tx.left + 0.5) return notify(`Only ${fmt(tx.left)} of this bank entry is not used yet`, "err");
     if (amt + tds > balance + 1 && !confirm("This is more than the balance. Save anyway?")) return;
     try {
       const row = await cdb.saveReceipt({ invoice_id: invoice.id, receipt_date: f.receipt_date, amount: amt, tds_by_buyer: tds, mode: f.mode, reference: f.reference || null, bank_txn_id: f.bank_txn_id || null });
       upsertIn("receipts", row); notify("Receipt saved", "ok");
+      // The bank name of this payment becomes the customer, if nobody has named it yet
+      if (tx && onLabel && !bankLabels[tx.key]?.label && (bankLabels[tx.key]?.type || "unlabeled") === "unlabeled") await onLabel([tx.key], { label: invoice.bill_name, type: "customer" }).catch(() => {});
       setF(x => ({ ...x, amount: "", tds_by_buyer: "", reference: "", bank_txn_id: "" }));
     } catch (e) { notify(e.message, "err"); }
   }
@@ -479,8 +485,8 @@ function ReceiptsModal({ invoice, receipts, bankTxns, onClose, canEdit }) {
           <FG label="Mode"><select value={f.mode} onChange={e => setF(x => ({ ...x, mode: e.target.value }))}><option value="bank">Bank</option><option value="cash">Cash</option><option value="cheque">Cheque</option><option value="adjustment">Adjustment</option></select></FG>
         </div>
         <div className="form-row cols-2">
-          <FG label="Match a bank credit (optional)"><select value={f.bank_txn_id} onChange={e => { const t = credits.find(x => String(x.id) === e.target.value); setF(x => ({ ...x, bank_txn_id: e.target.value, ...(t ? { amount: String(t.credit), receipt_date: t.date, reference: (t.description || "").slice(0, 60) } : {}) })); }}>
-            <option value="">—</option>{credits.map(t => <option key={t.id} value={t.id}>{fmtDate(t.date)} · {fmt(t.credit)} · {(t.description || "").slice(0, 40)}</option>)}</select></FG>
+          <FG label="Match a bank credit (optional)"><select value={f.bank_txn_id} onChange={e => { const t = credits.find(x => String(x.id) === e.target.value); setF(x => ({ ...x, bank_txn_id: e.target.value, ...(t ? { amount: String(Math.min(t.left, Math.max(0, balance)).toFixed(2)), receipt_date: t.date, reference: (t.description || "").slice(0, 60) } : {}) })); }}>
+            <option value="">—</option>{credits.map(t => <option key={t.id} value={t.id}>{fmtDate(t.date)} · {fmt(t.left)}{t.left < t.credit ? ` left of ${fmt(t.credit)}` : ""} · {(t.description || "").slice(0, 40)}</option>)}</select></FG>
           <FG label="Reference / UTR"><input value={f.reference} onChange={e => setF(x => ({ ...x, reference: e.target.value }))} /></FG>
         </div>
         <button className="btn btn-primary" onClick={add}>Save receipt</button>
