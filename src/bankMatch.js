@@ -21,6 +21,22 @@ export function parseBankDate(v) {
   return m ? iso(m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, m[1]) : "";
 }
 
+// Lines of one PDF page set that belong to the table. Between "Statement of account" and the column headings the bank prints
+// the period ("From : .. To : .."); those lines are held back, and dropped when the headings follow.
+export function tableLines(lines, textOf, startsEntry) {
+  const out = []; let on = false, held = null;
+  for (const line of lines) {
+    const x = textOf(line), up = x.toUpperCase();
+    if (up.includes("STATEMENTOFACCOUNT")) { on = true; held = []; continue; }
+    if (up.includes("HDFCBANKLIMITED") || up.startsWith("STATEMENTSUMMARY")) { on = false; held = null; continue; }
+    if (up.startsWith("DATENARRATION")) { on = true; held = null; continue; }
+    if (!on || /^(FROM|TO):?\d{2}\/\d{2}\/\d{2,4}|^PAGENO/.test(up)) continue;
+    if (held && startsEntry(line)) { out.push(...held); held = null; }
+    (held || out).push(line);
+  }
+  return out;
+}
+
 // Bank files often start with the account holder's address. The table starts at the row that names a date column and an amount column.
 export function toTable(grid) {
   const has = (r, re) => r.some(c => re.test(String(c)));
@@ -33,9 +49,12 @@ export function toTable(grid) {
 }
 
 const REPEAT = / \((\d+)\)$/; // added when one statement really has the same line twice
-const plain = s => String(s || "").replace(REPEAT, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+// Page headings of the bank's PDF that slipped into an entry running over two pages: "To : 03/11/2026", "Page No .: 3"
+const HEADING = /\s*(?:statement\s*)?\b(?:from|to)\s*:\s*\d{2}\/\d{2}\/\d{2,4}|\s*\bpage\s*no\s*\.?\s*:?\s*\d+/gi;
+export const cleanText = s => String(s || "").replace(HEADING, " ").replace(/\s+/g, " ").trim();
+const plain = s => cleanText(s).replace(REPEAT, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 export const cleanRef = r => { const s = String(r ?? "").trim(); return /e\+/i.test(s) ? "" : s.toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^0+/, ""); };
-const longNos = s => [...new Set((String(s || "").replace(REPEAT, "").toUpperCase().replace(/\s+/g, "").match(/[A-Z]*\d{8,}/g) || []).map(x => x.replace(/^[A-Z]*0*/, "")).filter(x => x.length >= 6 && !/^(20\d\d(0[1-9]|1[0-2])\d\d|\d\d?(0[1-9]|1[0-2])20\d\d)$/.test(x)))]; // not dates written without slashes
+const longNos = s => [...new Set((cleanText(s).replace(REPEAT, "").toUpperCase().replace(/\s+/g, "").match(/[A-Z]*\d{8,}/g) || []).map(x => x.replace(/^[A-Z]*0*/, "")).filter(x => x.length >= 6 && !/^(20\d\d(0[1-9]|1[0-2])\d\d|\d\d?(0[1-9]|1[0-2])20\d\d)$/.test(x)))]; // not dates written without slashes
 const sameNo = (a, b) => a === b || (Math.min(a.length, b.length) >= 8 && (a.startsWith(b) || b.startsWith(a)));
 const inText = (ref, text) => ref.length >= 8 && plain(text).includes(ref);
 
@@ -47,11 +66,20 @@ export function compareText(a, b) {
   if (pa === pb) return "same";
   const [s, l] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
   if (s.length >= 12 && l.startsWith(s)) return "same";
+  // One text is the other with something extra in the middle, as when a page break falls inside an entry
+  if (s.length >= 20 && l.length > s.length && /\d{8}/.test(s)) {
+    let i = 0, j = 0;
+    while (i < s.length && s[i] === l[i]) i++;
+    while (j < s.length - i && s[s.length - 1 - j] === l[l.length - 1 - j]) j++;
+    if (i + j === s.length && l.length - s.length >= 4) return "same";
+  }
   if ((ra && inText(ra, b.description)) || (rb && inText(rb, a.description))) return "same";
   const na = longNos(a.description), nb = longNos(b.description);
   if (na.length && nb.length) {
     const [few, many] = na.length <= nb.length ? [na, nb] : [nb, na];
-    return few.every(x => many.some(y => sameNo(x, y))) ? "same" : "different";
+    if (few.every(x => many.some(y => sameNo(x, y)))) return "same";
+    // A long number in common but not all of them: the same payee twice, or one text is damaged. Ask.
+    return few.some(x => x.length >= 10 && many.some(y => sameNo(x, y))) ? "unsure" : "different";
   }
   return "unsure";
 }

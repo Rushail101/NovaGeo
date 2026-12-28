@@ -7,7 +7,7 @@ import PurchaseOrdersView from "./PurchaseOrders.jsx";
 import { supabase } from "./supabase.js";
 import { fetchAll } from "./fetchAll.js";
 import BankChart from "./BankChart.jsx";
-import { parseBankDate, toTable, cleanRef } from "./bankMatch.js";
+import { parseBankDate, toTable, cleanRef, cleanText, tableLines } from "./bankMatch.js";
 import { ImportPreview, DoublesPanel, useDoubles } from "./BankImport.jsx";
 import { buildLedger, groupTxns, repeats, purchaseKey } from "./ledger.js";
 import { useStore } from "./finStore.js";
@@ -354,20 +354,14 @@ async function parsePdfStatement(file) {
 
   const wordsInCol = (line, col) => { const [lo, hi] = colBounds[col]; return line.filter(w => w.x0 >= lo && w.x0 < hi).sort((a,b) => a.x0 - b.x0); };
 
-  const filtered = []; let inTable = false;
-  for (const line of lines) {
-    const txt = lineText(line);
-    if (txt.includes("Statementofaccount")) { inTable = true; continue; }
-    if (txt.includes("HDFCBANKLIMITED") || txt.toUpperCase().startsWith("STATEMENTSUMMARY")) { inTable = false; continue; }
-    if (txt.startsWith("DateNarrationChq")) continue;
-    if (inTable) filtered.push(line);
-  }
+  const startsEntry = line => /^\d{2}\/\d{2}\/\d{2}$/.test(wordsInCol(line, "date")[0]?.text || "");
+  const filtered = tableLines(lines, lineText, startsEntry);
 
   const parseAmtLocal = s => { const n = parseFloat(String(s).replace(/,/g, "")); return isNaN(n) ? null : n; };
   const txns = []; let t = null;
   for (const line of filtered) {
     const dwords = wordsInCol(line, "date");
-    const isNew = dwords.length > 0 && /^\d{2}\/\d{2}\/\d{2}$/.test(dwords[0].text);
+    const isNew = startsEntry(line);
     if (isNew) {
       if (t) txns.push(t);
       t = { date: dwords[0].text, narr: [], ref: [], vdt: "", wd: null, dep: null, bal: null };
@@ -1528,7 +1522,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
     if (!sheet || !map.dateCol || !map.descCol) return notify("Select required mapping columns");
     const all = sheet.rows.map(r => {
       const date = parseBankDate(r[map.dateCol]);
-      const description = String(r[map.descCol] || "").trim();
+      const description = cleanText(r[map.descCol]);
       let debit = 0, credit = 0;
       if (map.mode === "separate") {
         debit = parseAmt(r[map.debitCol]);

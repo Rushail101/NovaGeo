@@ -1,7 +1,7 @@
 // Bank Statement: check a file before it is saved, and clear entries that were saved twice.
 import React, { useMemo, useState } from "react";
 import * as db from "./db.js";
-import { matchImport, numberRepeats, findDoubles, closing } from "./bankMatch.js";
+import { matchImport, numberRepeats, findDoubles, closing, cleanText } from "./bankMatch.js";
 import { fmt, fmtDate, notify, BadgeComponent as Badge } from "./ui.jsx";
 
 const amt = t => (+t.debit > 0 ? <span style={{ color: "var(--red)" }}>−{fmt(t.debit)}</span> : <span style={{ color: "var(--green)" }}>+{fmt(t.credit)}</span>);
@@ -75,8 +75,9 @@ export function useDoubles(bankTxns) {
 export function DoublesPanel({ list, allow, books, bankLabels, canEdit, onRemoved, onLabel }) {
   const [busy, setBusy] = useState(false);
   const uses = t => books.uses[String(t.id)] || [];
-  // Keep the one other tabs point to, then the one with a name, then the one saved first
-  const best = d => (uses(d.b).length && !uses(d.a).length) || (!uses(d.a).length && bankLabels[d.b.key]?.label && !bankLabels[d.a.key]?.label) ? [d.b, d.a] : [d.a, d.b];
+  // Keep the one other tabs point to, then clean text, then the one with a name, then the one saved first
+  const dirty = t => cleanText(t.description) !== t.description.replace(/\s+/g, " ").trim();
+  const best = d => (dirty(d.a) && !dirty(d.b) && !uses(d.a).length) || (uses(d.b).length && !uses(d.a).length) || (!uses(d.a).length && bankLabels[d.b.key]?.label && !bankLabels[d.a.key]?.label) ? [d.b, d.a] : [d.a, d.b];
   const sure = list.filter(d => d.kind === "same" && !(uses(d.a).length && uses(d.b).length));
   async function drop(pairs) {
     setBusy(true);
