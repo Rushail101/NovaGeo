@@ -137,7 +137,7 @@ export default function PurchaseOrdersView() {
       setShow(false);await reload();if(makeIssued)downloadPDF(result);else if(confirm(`Saved ${poNumber}. Download its PDF now?`))downloadPDF(result);
     }catch(e){notify(e.message||String(e));}finally{setBusy(false);}
   }
-  async function markCancelled(row){if(!confirm(`Mark ${row.po_number} as Cancelled? The number will not be reused.`))return;const {error}=await supabase.from("purchase_orders").update({status:"Cancelled",updated_at:new Date().toISOString()}).eq("id",row.id);if(error)notify(error.message);else reload();}
+  async function markCancelled(row){if(!confirm(`Mark ${row.po_number} as Cancelled? The number will not be reused.`))return;const {error}=await supabase.from("purchase_orders").update({status:"Cancelled",updated_at:new Date().toISOString()}).eq("id",row.id);if(error)notify(error.message, "err");else reload();}
   function duplicate(row){const copy={...row,...blank(),...row,id:undefined,po_number:undefined,status:"Draft",po_date:today(),pi_number:row.pi_number||"",pi_date:row.pi_date||"",items:row.items||[blankItem()]};setEditing(null);setForm(copy);setShow(true);}
   const filtered=rows.filter(r=>!search||[r.po_number,r.vendor_name,r.pi_number,r.status].some(x=>String(x||"").toLowerCase().includes(search.toLowerCase())));
   return <div>

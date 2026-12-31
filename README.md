@@ -26,6 +26,7 @@ The plant (operations) app is a separate project. The two talk through **Plant L
 | `supabase/003_capital_projects.sql` | Tables for Capital & Infra › Projects & Dues (this screen could not save before) |
 | `supabase/004_plant_link.sql` | Connection to the plant app, trucks per purchase, weight claims |
 | `supabase/005_missing_columns.sql` | Columns older databases lack, such as the bank payment on a purchase |
+| `supabase/006_category_rules.sql` | Removes old category lists in the database that were shorter than the app's |
 
 ## Plant Link
 Connects the plant app with one code: plant app > Plant setup > Finance app > Make a connection code, then paste it under

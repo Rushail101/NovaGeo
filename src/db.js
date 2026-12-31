@@ -301,11 +301,18 @@ export async function recordPartnerDirectCashExpense(partnerName, date, category
   }
 
   // Credit the partner's current account for paying on the company's behalf
-  const cb = await savePartnerCashbookEntry({
-    partnerName, entryDate: date, accountType: 'current',
-    type: 'Direct Cash Expense', amount: +amount, paymentMode: 'cash',
-    remarks: `${isCapex ? '[Capex]' : '[Opex]'} ${description} (${category})`
-  });
+  // If this fails, the expense saved just before it is taken back, so nothing is left half entered
+  let cb;
+  try {
+    cb = await savePartnerCashbookEntry({
+      partnerName, entryDate: date, accountType: 'current',
+      type: 'Direct Cash Expense', amount: +amount, paymentMode: 'cash',
+      remarks: `${isCapex ? '[Capex]' : '[Opex]'} ${description} (${category})`
+    });
+  } catch (e) {
+    await (isCapex ? deleteCapitalItem : deleteExpense)(createdItem.id).catch(() => {});
+    throw e;
+  }
 
   return { item: createdItem, cashbookEntry: cb, isCapex };
 }

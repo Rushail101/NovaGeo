@@ -189,15 +189,15 @@ function AttachmentsModal({ entityType, entityId, title, onClose }) {
         const row = await uploadAttachment(entityType, entityId, f, label);
         attStore.set({ items: [row, ...attStore.get().items] });
       }
-    } catch (err) { notify(err.message || String(err)); }
+    } catch (err) { notify(err.message || String(err), "err"); }
     setBusy(false);
   }
   async function del(a) {
     if (!confirm(`Delete ${a.name}?`)) return;
     try { await removeAttachment(a); attStore.set({ items: attStore.get().items.filter(x => x.id !== a.id) }); }
-    catch (err) { notify(err.message || String(err)); }
+    catch (err) { notify(err.message || String(err), "err"); }
   }
-  async function view(a) { try { await openAttachment(a); } catch (err) { notify(err.message || String(err)); } }
+  async function view(a) { try { await openAttachment(a); } catch (err) { notify(err.message || String(err), "err"); } }
 
   return (
     <Modal title={title} onClose={onClose}>
@@ -770,7 +770,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
       const joining = trucks;
       setOpen(false); setF(blank); setEditingId(null); setTrucks(null);
       if (joining) { await plant.join(joining.trucks.map(t => t.id), row.id); goTo("plantlink"); }
-    } catch (err) { notify(err.message); } finally { setBusy(false); }
+    } catch (err) { notify(err.message, "err"); } finally { setBusy(false); }
   }
 
   async function remove(id) {
@@ -779,7 +779,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
     try {
       await db.deletePurchase(id);
       setPurchases(ps => ps.filter(p => p.id !== id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const supplierGroups = useMemo(() => {
@@ -955,7 +955,7 @@ function MonthlyOpsCostsView({ expenses, setExpenses, bankTxns, books, goTo }) {
       const updated = await db.saveMonthlyOpsCosts(ym, vals);
       setExpenses(es => [...es.filter(e => !(e.opsAuto && e.date?.slice(0,7) === ym)), ...updated]);
       notify("Monthly overheads synchronized!");
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   return (
@@ -1239,13 +1239,13 @@ function CapitalProjectsView({ bankTxns, books, capitalProjects, setCapitalProje
         setCapitalProjects(ps => [{ ...row, payments: [], paid: 0, due: row.totalCost }, ...ps]);
       }
       setOpen(false); setF(blank); setEditingId(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function remove(id) {
     if (!confirm("Delete this capital project and all its linked payments? This cannot be undone.")) return;
     try { await db.deleteCapitalProject(id); setCapitalProjects(ps => ps.filter(p => p.id !== id)); }
-    catch (err) { notify(err.message); }
+    catch (err) { notify(err.message, "err"); }
   }
 
   function recompute(p) {
@@ -1259,7 +1259,7 @@ function CapitalProjectsView({ bankTxns, books, capitalProjects, setCapitalProje
       const p = await db.addCapitalProjectPayment(project.id, data);
       setCapitalProjects(ps => ps.map(x => x.id === project.id ? recompute({ ...x, payments: [p, ...(x.payments || [])] }) : x));
       setPaymentModalFor(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function removePayment(project, paymentId) {
@@ -1267,7 +1267,7 @@ function CapitalProjectsView({ bankTxns, books, capitalProjects, setCapitalProje
     try {
       await db.deleteCapitalProjectPayment(paymentId);
       setCapitalProjects(ps => ps.map(x => x.id === project.id ? recompute({ ...x, payments: (x.payments || []).filter(p => p.id !== paymentId) }) : x));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function linkBankTxn(project, txn) {
@@ -1575,7 +1575,7 @@ function BankStatementGroupingView({ bankBatches, setBankBatches, bankTxns, setB
         if (type && type !== cur) patch = { ...patch, type };
       }
       await labelBank(rawKeys, patch);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const mergedGroups = useMemo(() => books.groups.map(g => ({ ...g, label: g.named ? g.label : "" })).sort((a, b) => (b.totalDebit + b.totalCredit) - (a.totalDebit + a.totalCredit)), [books]);
@@ -1737,7 +1737,7 @@ function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, 
       const row = await loansdb.saveLoanEntry(data);
       setLoanEntries(es => [row, ...es]);
       return true;
-    } catch (err) { notify(err.message); return false; }
+    } catch (err) { notify(err.message, "err"); return false; }
   }
 
   async function markReceipt(txn, lender) {
@@ -1781,7 +1781,7 @@ function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, 
       const row = await loansdb.updateLoanEntry(e.id, { ...d, projectId, projectPaymentId: payId });
       setLoanEntries(es => es.map(x => x.id === e.id ? row : x));
       setEditing(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function saveDirect(d) {
@@ -1800,7 +1800,7 @@ function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, 
       }
       const ok = await addEntry({ date: d.date, kind: "direct", lender: d.lender, amount: d.amount, vendorName: d.vendorName, projectId: project ? project.id : null, projectPaymentId: pay ? pay.id : null, note: d.note });
       if (ok) setModal(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function saveRepayment(d) {
@@ -1819,7 +1819,7 @@ function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, 
       }
       await loansdb.deleteLoanEntry(e.id);
       setLoanEntries(es => es.filter(x => x.id !== e.id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const ledger = [...(loanEntries || [])].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
@@ -2119,7 +2119,7 @@ function PartnersCapitalDashboard({ books, projectPayments, expenses, capitalIte
       setOpenCashModal(false);
       setCf({ partnerName: partners[0] || "", date: today(), amount: "", isCapex: false, category: "machinery", vendorName: "", description: "", ref: "" });
       notify(`Logged ${fmt(cf.amount)} paid by ${cf.partnerName}!`);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const [quickForm, setQuickForm] = useState({ date: today(), amount: "", remarks: "" });
@@ -2138,7 +2138,7 @@ function PartnersCapitalDashboard({ books, projectPayments, expenses, capitalIte
       setPartnerCashbook(prev => [entry, ...(prev || [])]);
       setOpenActionModal(null);
       setQuickForm({ date: today(), amount: "", remarks: "" });
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const loanForEntry = e => (loanEntries || []).find(l => l.kind === "received" && String(l.bankTxnId) === `cb:${e.id}`);
@@ -2165,7 +2165,7 @@ function PartnersCapitalDashboard({ books, projectPayments, expenses, capitalIte
         setLoanEntries(es => es.filter(x => x.id !== existing.id));
       }
       setEditingTxn(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function deleteTxn(entry) {
@@ -2184,7 +2184,7 @@ function PartnersCapitalDashboard({ books, projectPayments, expenses, capitalIte
         else { await db.deleteCapitalItem(cap.id); setCapitalItems(xs => xs.filter(x => x.id !== cap.id)); }
       }
       setPartnerCashbook(prev => (prev || []).filter(x => x.id !== entry.id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const ledgerRows = useMemo(() => {
@@ -2580,7 +2580,7 @@ function MasterTableView({ title, noun, items, setItems, saveFn, delFn, fields, 
         setItems(xs => [...xs, res]);
       }
       setOpen(false); setF(blank); setEditingId(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function remove(id) {
@@ -2588,7 +2588,7 @@ function MasterTableView({ title, noun, items, setItems, saveFn, delFn, fields, 
     try {
       if (delFn) await delFn(id);
       setItems(xs => xs.filter(x => x.id !== id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   return (
@@ -2893,7 +2893,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       if (editingId) setProjects(ps => ps.map(p => p.id === editingId ? row : p));
       else setProjects(ps => [row, ...ps]);
       setFormOpen(false); setEditingId(null); setF(blank);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
   async function removeProject(p) {
     if (!confirm(`Delete "${p.title}" (${p.projectNo})?\n\nIts ${p.payments.length} payment link(s) are removed. The underlying bank transactions / expenses stay exactly as they are.`)) return;
@@ -2901,7 +2901,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       await vpdb.deleteVendorProject(p.id);
       setProjects(ps => ps.filter(x => x.id !== p.id));
       setProjectPayments(pp => pp.filter(x => x.projectId !== p.id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   async function linkPayment(project, item, amount) {
@@ -2919,7 +2919,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       });
       setProjectPayments(pp => [row, ...pp]);
       return true;
-    } catch (err) { notify(err.message); return false; }
+    } catch (err) { notify(err.message, "err"); return false; }
   }
   async function addManualPayment(project, data) {
     if (!(+data.amount > 0)) return notify("Enter an amount greater than zero.");
@@ -2927,7 +2927,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       const row = await vpdb.addProjectPayment({ projectId: project.id, ...data });
       setProjectPayments(pp => [row, ...pp]);
       setManualFor(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
   // Money the firm paid to someone else on this vendor's behalf: reduces what's owed to the vendor
   // without being linked to (or using up) the original payment, so that payment still counts for its own vendor.
@@ -2942,14 +2942,14 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       });
       setProjectPayments(pp => [row, ...pp]);
       setDeductFor(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
   async function unlinkPayment(p) {
     if (!confirm("Remove this payment from the project? The payment itself is not deleted.")) return;
     try {
       await vpdb.deleteProjectPayment(p.id);
       setProjectPayments(pp => pp.filter(x => x.id !== p.id));
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   // Partners = anyone tagged as an owner on the bank statement + anyone with a cashbook entry.
@@ -2983,7 +2983,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
       });
       setProjectPayments(pp => [row, ...pp]);
       setCashFor(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   // Fix the vendor on an existing partner-cash entry so it lines up with the project's vendor.
@@ -2999,7 +2999,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
         setCapitalItems(cs => cs.map(c => c.id === item.sourceId ? { ...c, paidTo: name } : c));
       }
       setVendorEditItem(null);
-    } catch (err) { notify(err.message); }
+    } catch (err) { notify(err.message, "err"); }
   }
 
   const filtered = summarized.filter(p => {
