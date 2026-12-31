@@ -18,7 +18,7 @@ const how = s => String(s || "").replace(/^Bank Statement$/i, "Bank").replace(/\
 export function vendorReport({ vendors, filter, info }) {
   const jobs = vendors.flatMap(g => g.projects), pays = jobs.flatMap(p => p.payments.map(x => ({ ...x, p, i: info(x) }))), over = add(jobs, p => p.overpaid), open = jobs.filter(p => !p.hasValue).length;
   const note = [open ? `${many(open, "job")} without an agreed value ${open === 1 ? "shows" : "show"} no balance.` : "", over ? "Paid extra is what went out above the agreed value." : ""].filter(Boolean).join(" ");
-  return { file: "Vendor summary", title: "Vendor summary", note: filter,
+  return { file: vendors.length === 1 ? `Vendor summary ${vendors[0].vendor}` : "Vendor summary", title: "Vendor summary", note: filter,
     facts: [["Vendors", vendors.length, "n"], ["Agreed value", add(jobs, p => p.contractValue), "rs"], ["Paid", add(jobs, p => p.paid), "rs"], ["Still to pay", add(jobs, p => p.due), "rs"]],
     sections: [
       { title: "By vendor", note, rows: [...vendors].sort((a, b) => b.due - a.due || b.paid - a.paid), cols: [{ h: "Vendor", v: g => g.vendor }, { h: "Jobs", t: "n", v: g => g.projects.length }, { h: "Agreed value", t: "rs", v: g => g.contracted || null }, { h: "Paid", t: "rs", v: g => g.paid }, { h: "Paid to others for them", t: "rs", opt: true, v: g => g.deducted }, { h: "Paid extra", t: "rs", opt: true, v: g => add(g.projects, p => p.overpaid) }, { h: "Still to pay", t: "rs", v: g => (g.projects.some(p => p.hasValue) ? g.due : null) }] },

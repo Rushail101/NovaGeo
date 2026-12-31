@@ -2836,6 +2836,8 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
   const [unSearch, setUnSearch] = useState("");
   const [unShowAll, setUnShowAll] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [excelOpen, setExcelOpen] = useState(false);
+  const [pick, setPick] = useState(null); // vendors ticked for a download, null = all
   const [summaryWithTx, setSummaryWithTx] = useState(false);
   const [plannedFunding, setPlannedFunding] = useState({ total: 0, count: 0, ready: false, error: "" });
   const [deductFor, setDeductFor] = useState(null); // project to deduct a payment-to-someone-else from
@@ -3055,8 +3057,18 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
   };
 
   const filterLabel = statusFilter === "open" ? "Open projects" : statusFilter === "all" ? "All projects" : `${statusMeta(statusFilter).label} projects`;
+  const picked = pickedOf(vendorGroups, pick);
+  const statusSelect = <select aria-label="Which projects" value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ background: "var(--bg3)", border: "1px solid var(--border2)", borderRadius: "var(--r)", padding: "7px 11px", color: "var(--text)", fontSize: 12.5 }}>
+    <option value="open">Open projects</option>
+    <option value="all">All projects</option>
+    {PROJECT_STATUSES.map(s => <option key={s.id} value={s.id}>{s.label} only</option>)}
+  </select>;
+  async function exportVendorExcel() {
+    await exportReport(rep.vendorReport({ vendors: picked, filter: [filterLabel, search && `matching "${search}"`, pickNote(picked, vendorGroups, g => g.vendor)].filter(Boolean).join(", "), info: x => ({ ...paymentRowInfo(x), bank: x.bankTxnId != null }) }));
+    setExcelOpen(false);
+  }
   async function exportVendorSummary(withTransactions, includePlannedExpenses = false) {
-    const vendors = vendorGroups.map(g => ({
+    const vendors = picked.map(g => ({
       vendor: g.vendor, contracted: g.contracted, paid: g.paid, deducted: g.deducted, due: g.due,
       projects: g.projects.map(p => ({
         projectNo: p.projectNo, title: p.title, hasValue: p.hasValue, contractValue: p.contractValue, paid: p.paid, deducted: p.deducted, due: p.due,
@@ -3082,7 +3094,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
     }
     exportVendorSummaryPDF({
       vendors, withTransactions, plannedExpenses,
-      subtitle: `${filterLabel}${search ? ` matching "${search}"` : ""} · ${vendors.length} vendor(s)`,
+      subtitle: `${filterLabel}${search ? ` matching "${search}"` : ""} · ${vendors.length === 1 ? vendors[0].vendor : `${vendors.length} vendors`}`,
       fileName: `vendor_summary${includePlannedExpenses ? "_combined_funding_forecast" : withTransactions ? "_with_transactions" : ""}.pdf`,
     });
     setSummaryOpen(false);
@@ -3166,12 +3178,8 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
         <div>
           <div className="filter-bar">
             <SearchBar value={search} onChange={setSearch} placeholder="Search vendor, project or PO number…" />
-            <select value={statusFilter} onChange={e => setStatusFilter(e.target.value)} style={{ background: "var(--bg3)", border: "1px solid var(--border2)", borderRadius: "var(--r)", padding: "7px 11px", color: "var(--text)", fontSize: 12.5 }}>
-              <option value="open">Open projects</option>
-              <option value="all">All projects</option>
-              {PROJECT_STATUSES.map(s => <option key={s.id} value={s.id}>{s.label} only</option>)}
-            </select>
-            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.vendorReport({ vendors: vendorGroups, filter: `${filterLabel}${search ? `, matching "${search}"` : ""}`, info: x => ({ ...paymentRowInfo(x), bank: x.bankTxnId != null }) }))}>⬇ Export Excel</button>
+            {statusSelect}
+            <button className="btn btn-ghost btn-sm" disabled={vendorGroups.length === 0} onClick={() => setExcelOpen(true)}>⬇ Export Excel</button>
             <button className="btn btn-ghost btn-sm" disabled={vendorGroups.length === 0} onClick={() => setSummaryOpen(true)}>📄 Vendor Summary PDF</button>
           </div>
 
@@ -3361,12 +3369,22 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
         />
       )}
 
+      {excelOpen && (
+        <Modal title="Export vendors to Excel" onClose={() => setExcelOpen(false)}
+          foot={<><button className="btn btn-ghost" onClick={() => setExcelOpen(false)}>Cancel</button><button className="btn btn-primary" disabled={!picked.length} onClick={exportVendorExcel}>⬇ Download {picked.length === vendorGroups.length ? "all" : picked.length} {picked.length === 1 && vendorGroups.length > 1 ? "vendor" : "vendors"}</button></>}>
+          <FG label="Projects to include">{statusSelect}</FG>
+          <PickList items={vendorGroups} pick={pick} setPick={setPick} label={g => g.vendor} right={g => (g.due > 0 ? `${fmt(g.due)} to pay` : "")} />
+          {search && <p style={{ fontSize: 12, color: "var(--text3)", marginTop: 8 }}>Only vendors matching "{search}" are listed. Clear the search on the page to see the rest.</p>}
+        </Modal>
+      )}
+
       {summaryOpen && (
         <Modal title="Vendor Summary PDF" onClose={() => setSummaryOpen(false)}
-          foot={<><button className="btn btn-ghost" onClick={() => setSummaryOpen(false)}>Cancel</button><button className="btn btn-ghost" onClick={() => exportVendorSummary(summaryWithTx, true)}>📑 Download Combined PDF</button><button className="btn btn-primary" onClick={() => exportVendorSummary(summaryWithTx)}>📄 Vendor PDF Only</button></>}>
+          foot={<><button className="btn btn-ghost" onClick={() => setSummaryOpen(false)}>Cancel</button><button className="btn btn-ghost" disabled={!picked.length} onClick={() => exportVendorSummary(summaryWithTx, true)}>📑 Download Combined PDF</button><button className="btn btn-primary" disabled={!picked.length} onClick={() => exportVendorSummary(summaryWithTx)}>📄 Vendor PDF Only</button></>}>
           <p style={{ fontSize: 12.5, color: "var(--text2)", lineHeight: 1.6, marginBottom: 12 }}>
-            One line per vendor with <strong>Total</strong> (contract value), <strong>Paid</strong> and <strong>Left</strong>. Covers the {vendorGroups.length} vendor(s) matching your current search and status filter.
+            One line per vendor with <strong>Total</strong> (contract value), <strong>Paid</strong> and <strong>Left</strong>. Covers {filterLabel.toLowerCase()} of the vendors ticked here.
           </p>
+          <PickList items={vendorGroups} pick={pick} setPick={setPick} label={g => g.vendor} right={g => (g.due > 0 ? `${fmt(g.due)} to pay` : "")} />
           <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--text)" }}>
             <input type="checkbox" checked={summaryWithTx} onChange={e => setSummaryWithTx(e.target.checked)} />
             Include transactions (every project and payment under each vendor)
@@ -3422,6 +3440,32 @@ const LINE_TYPES = {
   manual: { label: "Manual", badge: "blue" },
 };
 
+// Tick list for a download. pick = null means everyone, so a vendor added later is included by itself.
+const pickedOf = (items, pick) => (pick ? items.filter(x => pick.includes(x.key)) : items);
+const pickNote = (picked, items, label) => (picked.length === items.length ? "" : picked.length <= 3 ? `only ${picked.map(label).join(", ")}` : `${picked.length} of ${items.length} chosen`);
+function PickList({ items, pick, setPick, label, right }) {
+  const [q, setQ] = useState("");
+  const on = new Set(pickedOf(items, pick).map(x => x.key)), seen = items.filter(x => label(x).toLowerCase().includes(q.trim().toLowerCase()));
+  const save = keys => setPick(items.every(x => keys.has(x.key)) ? null : [...keys]);
+  const mark = (list, yes) => { const k = new Set(on); list.forEach(x => (yes ? k.add(x.key) : k.delete(x.key))); save(k); };
+  return (
+    <div style={{ margin: "12px 0 14px" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 8 }}>
+        {items.length > 6 && <SearchBar value={q} onChange={setQ} placeholder="Find a name…" style={{ minWidth: 150, flex: 1 }} />}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => mark(seen, true)}>Tick all</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => mark(seen, false)}>Untick all</button>
+        <span style={{ fontSize: 12, color: "var(--text3)" }}>{on.size} of {items.length} ticked</span>
+      </div>
+      <div style={{ maxHeight: "38vh", overflowY: "auto", border: "1px solid var(--border2)", borderRadius: "var(--r)" }}>
+        {seen.map(x => <label key={x.key} className="check" style={{ padding: "10px 12px", borderBottom: "1px solid var(--border)", fontSize: 13, color: "var(--text)" }}>
+          <input type="checkbox" checked={on.has(x.key)} onChange={e => mark([x], e.target.checked)} style={{ flexShrink: 0 }} />
+          <span style={{ flex: 1, minWidth: 0, overflowWrap: "anywhere" }}>{label(x)}</span><span className="mono" style={{ fontSize: 11.5, color: "var(--text3)" }}>{right(x)}</span></label>)}
+        {!seen.length && <p style={{ padding: 12, fontSize: 12.5, color: "var(--text3)" }}>No names to show.</p>}
+      </div>
+    </div>
+  );
+}
+
 function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onBehalf, onNewProject }) {
   const [sel, setSel] = useState(null);
   const [search, setSearch] = useState("");
@@ -3429,6 +3473,8 @@ function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onB
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [pickFor, setPickFor] = useState(false);
+  const [excelOpen, setExcelOpen] = useState(false);
+  const [pick, setPick] = useState(null);
   const data = { projects, payments, poolItems, loanEntries };
   const list = useMemo(() => contractorList(data), [projects, payments, poolItems, loanEntries]);
   const shown = list.filter(c => !search || c.name.toLowerCase().includes(search.toLowerCase()));
@@ -3457,13 +3503,18 @@ function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onB
 
   if (!acc) {
     const tot = k => shown.reduce((s, c) => s + c[k], 0);
+    const choices = shown.map(c => ({ ...c, key: normName(c.name) })), picked = pickedOf(choices, pick);
     return (
       <div className="table-wrap">
+        {excelOpen && <Modal title="Export contractors to Excel" onClose={() => setExcelOpen(false)}
+          foot={<><button className="btn btn-ghost" onClick={() => setExcelOpen(false)}>Cancel</button><button className="btn btn-primary" disabled={!picked.length} onClick={async () => { await exportReport({ ...rep.contractorsReport(picked), note: pickNote(picked, choices, c => c.name).replace(/^o/, "O") }); setExcelOpen(false); }}>⬇ Download {picked.length === choices.length ? "all" : picked.length}</button></>}>
+          <PickList items={choices} pick={pick} setPick={setPick} label={c => c.name} right={c => (c.balance > 0 ? `${fmt(c.balance)} to pay` : "")} />
+        </Modal>}
         <div className="table-toolbar">
           <h3>Contractor accounts <span className="mono" style={{ color: "var(--text3)" }}>· click a name for his full statement</span></h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <SearchBar value={search} onChange={setSearch} placeholder="Search contractor…" style={{ minWidth: 200 }} />
-            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.contractorsReport(shown))}>⬇ Export Excel</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => setExcelOpen(true)}>⬇ Export Excel</button>
           </div>
         </div>
         <div className="table-scroll"><table>
