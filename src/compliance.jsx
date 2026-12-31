@@ -4,7 +4,8 @@ import * as cdb from "./complianceDb.js";
 import { useStore, upsertIn, removeIn, reload } from "./finStore.js";
 import { useAuth, canWrite } from "./auth.jsx";
 import { STATES, checkGSTIN, checkPAN, panFromGSTIN } from "./taxLogic.js";
-import { notify, FG, Modal, EmptyState, SearchBar, SetupNotice, exportRowsToExcel } from "./ui.jsx";
+import { notify, FG, Modal, EmptyState, SearchBar, SetupNotice, exportReport } from "./ui.jsx";
+import { supplierReport } from "./reports.js";
 
 const SETUP = "Run supabase/002_compliance.sql in the Supabase SQL editor (after 001_security.sql), then reload.";
 
@@ -100,7 +101,7 @@ export function SuppliersFullView({ onChanged }) {
       <div className="table-wrap">
         <div className="table-toolbar"><h3>Suppliers & vendors <span className="mono" style={{ color: "var(--text3)" }}>· {st.suppliers.length}</span></h3>
           <div style={{ display: "flex", gap: 8 }}><SearchBar value={q} onChange={setQ} placeholder="Name, GSTIN, PAN…" />
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("Suppliers", st.suppliers.map(s => ({ Name: s.name, GSTIN: s.gstin, PAN: s.pan, Type: s.entity_type, "TDS nature": s.tds_section, "MSME Udyam": s.msme_udyam, Contact: s.contact, Phone: s.phone, Email: s.email, Address: s.address })))}>Export</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(supplierReport(st.suppliers, k => st.tdsSections.find(x => x.key === k)?.old_section))}>Export</button>
             {canWrite(role) && <button className="btn btn-primary btn-sm" onClick={() => setEdit({ entity_type: "company" })}>+ Supplier</button>}</div></div>
         {!rows.length ? <EmptyState icon="⛏" message={st.loading ? "Loading…" : "No suppliers"} /> : <div className="table-scroll"><table>
           <thead><tr><th>Name</th><th>GSTIN</th><th>PAN</th><th>Type</th><th>TDS</th><th>Contact</th><th></th></tr></thead>

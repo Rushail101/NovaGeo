@@ -18,9 +18,10 @@ import { UsersView, AuditView } from "./admin.jsx";
 import { SalesInvoicesView, CustomersView } from "./sales.jsx";
 import { GstView } from "./gst.jsx";
 import { TdsView } from "./tds.jsx";
+import * as rep from "./reports.js";
 import { TaxSettingsView, SuppliersFullView } from "./compliance.jsx";
 import { contractorAccount, contractorList, normName } from "./contractorAccount.js";
-import { fmt, fmtMT, today, notify, BadgeComponent, StatCard, FG, Modal, EmptyState, SearchBar, RowActions, exportRowsToExcel } from "./ui.jsx";
+import { fmt, fmtMT, today, notify, BadgeComponent, StatCard, FG, Modal, EmptyState, SearchBar, RowActions, exportReport } from "./ui.jsx";
 
 // ── Loans database layer (inlined so the app builds without a separate file) ──
 
@@ -828,7 +829,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
 
       <div className="filter-bar">
         <SearchBar value={search} onChange={setSearch} placeholder="Search supplier or invoice #…" />
-        <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("purchases", (purchases || []).map(p => ({ PO: p.poNo, Date: p.date, Supplier: p.supplierName, Invoice: p.invoiceNo || "", QtyMT: p.quantityMT, RatePerMT: p.ratePerMT, GST: p.gstPct, TotalAmount: p.totalAmount })))}>⬇ Export Excel</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.purchaseReport(purchases || [], books))}>⬇ Export Excel</button>
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1065,7 +1066,7 @@ function CapitalRegisterView({ bankTxns, books, capitalProjects, setCapitalProje
 
           <div className="filter-bar">
             <SearchBar value={search} onChange={setSearch} placeholder="Search asset block, vendor, or description…" style={{ minWidth: 280 }} />
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("capital_assets", allCapitalRows.map(r => ({ Category: r.category, Vendor: r.vendorName, Date: r.date, Description: r.description, Amount: r.amount, NetBookValue: Math.round(r.netBookValue), Source: r.source })))}>⬇ Export Excel</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.assetReport(allCapitalRows, c => CAP_CATS.find(x => x.id === c)?.label || c))}>⬇ Export Excel</button>
           </div>
 
           <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -1305,7 +1306,7 @@ function CapitalProjectsView({ bankTxns, books, capitalProjects, setCapitalProje
 
       <div className="filter-bar">
         <SearchBar value={search} onChange={setSearch} placeholder="Search vendor or description…" />
-        <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("capital_projects", filtered.map(p => ({ Project: p.projectNo, Date: p.date, Vendor: p.vendorName, Category: p.category, Description: p.description, TotalCost: p.totalCost, Paid: p.paid, Due: p.due })))}>⬇ Export Excel</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.capitalProjectReport(filtered, c => CAP_CATS.find(x => x.id === c)?.label || c, search ? `Only matching "${search}"` : ""))}>⬇ Export Excel</button>
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -1848,7 +1849,7 @@ function LoansView({ books, bankTxns, bankLabels, partnerCashbook, loanEntries, 
         <button className="btn btn-primary" disabled={!ready} onClick={() => setModal("partner")}>🤝 Mark partner transaction as loan</button>
         <button className="btn btn-primary" disabled={!ready} onClick={() => setModal("direct")}>+ Lender paid a vendor directly</button>
         <button className="btn btn-ghost" disabled={!ready} onClick={() => setModal("repay")}>+ Record repayment</button>
-        <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("loans", ledger.map(e => ({ Date: e.date, Type: LOAN_KINDS[e.kind]?.label || e.kind, Lender: e.lender, Vendor: e.vendorName, Amount: e.amount, Note: e.note })))}>⬇ Export Excel</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.loanReport(lenders, ledger, k => LOAN_KINDS[k]?.label || k))}>⬇ Export Excel</button>
       </div>
 
       <div className="table-wrap" style={{ marginBottom: 18 }}>
@@ -3053,6 +3054,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
     return { kind: src ? src.sourceLabel : "Linked", badge: src?.sourceType === "bank" ? "blue" : "accent", text: src?.description || p.remarks || "—" };
   };
 
+  const filterLabel = statusFilter === "open" ? "Open projects" : statusFilter === "all" ? "All projects" : `${statusMeta(statusFilter).label} projects`;
   async function exportVendorSummary(withTransactions, includePlannedExpenses = false) {
     const vendors = vendorGroups.map(g => ({
       vendor: g.vendor, contracted: g.contracted, paid: g.paid, deducted: g.deducted, due: g.due,
@@ -3064,7 +3066,6 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
         }),
       })),
     }));
-    const filterLabel = statusFilter === "open" ? "Open projects" : statusFilter === "all" ? "All projects" : `${statusMeta(statusFilter).label} projects`;
     let plannedExpenses = null;
     if (includePlannedExpenses) {
       const plannedResult = await plannedDb.loadPlannedExpenses();
@@ -3170,11 +3171,7 @@ function VendorProjectsView({ bankTxns, bankLabels, expenses, capitalItems, supp
               <option value="all">All projects</option>
               {PROJECT_STATUSES.map(s => <option key={s.id} value={s.id}>{s.label} only</option>)}
             </select>
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("vendor_projects", filtered.flatMap(p => (p.payments.length ? p.payments : [null]).map(x => ({
-              Project: p.projectNo, Vendor: p.vendorName, Title: p.title, Category: catLabel(p.category), Status: statusMeta(p.status).label,
-              ContractValue: p.contractValue, ProjectPaid: p.paid, ProjectDeducted: p.deducted, ProjectDue: p.due,
-              PaymentDate: x?.date || "", PaymentSource: x ? paymentRowInfo(x).kind : "", PaymentDetail: x ? paymentRowInfo(x).text : "", PaymentAmount: x ? x.amount : "",
-            }))))}>⬇ Export Excel</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.vendorReport({ vendors: vendorGroups, filter: `${filterLabel}${search ? `, matching "${search}"` : ""}`, info: x => ({ ...paymentRowInfo(x), bank: x.bankTxnId != null }) }))}>⬇ Export Excel</button>
             <button className="btn btn-ghost btn-sm" disabled={vendorGroups.length === 0} onClick={() => setSummaryOpen(true)}>📄 Vendor Summary PDF</button>
           </div>
 
@@ -3466,7 +3463,7 @@ function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onB
           <h3>Contractor accounts <span className="mono" style={{ color: "var(--text3)" }}>· click a name for his full statement</span></h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <SearchBar value={search} onChange={setSearch} placeholder="Search contractor…" style={{ minWidth: 200 }} />
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("contractor_accounts", shown.map(c => ({ Contractor: c.name, Jobs: c.projects.length, "Job value": c.work, "Paid to him": c.direct, "Paid on his behalf": c.behalf, "Paid by lenders": c.lender, Other: c.manual, "Total in his account": c.paid, Balance: c.balance ?? "Not all jobs valued" })))}>⬇ Export Excel</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.contractorsReport(shown))}>⬇ Export Excel</button>
           </div>
         </div>
         <div className="table-scroll"><table>
@@ -3530,7 +3527,7 @@ function ContractorAccountsTab({ projects, payments, poolItems, loanEntries, onB
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="btn btn-primary btn-sm" onClick={() => (acc.projects.length === 1 ? onBehalf(acc.projects[0]) : setPickFor(true))}>+ Paid someone on his behalf</button>
           <button className="btn btn-ghost btn-sm" onClick={() => onNewProject(acc.name)}>+ New job for him</button>
-          <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel(`${acc.name}_account`, lines.map(l => ({ Date: l.date, Type: LINE_TYPES[l.type].label, "Paid to / by": l.party, Via: l.via, Particulars: l.particulars, Job: l.project || "Not on a job", Amount: l.amount, "Running total": l.running })))}>⬇ Excel</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.contractorReport(acc, lines, filtered ? ["Only", typeFilter ? LINE_TYPES[typeFilter].label.toLowerCase() : "payments", from ? `from ${from.split("-").reverse().join("/")}` : "", to ? `to ${to.split("-").reverse().join("/")}` : ""].filter(Boolean).join(" ") : "", t => LINE_TYPES[t].label))}>⬇ Excel</button>
           <button className="btn btn-ghost btn-sm" onClick={exportPdf}>📄 Statement PDF</button>
         </div>
       </div>

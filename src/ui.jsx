@@ -179,6 +179,13 @@ export function exportRowsToExcel(fileName, rows, sheetName = "Sheet1") {
   XLSX.writeFile(wb, fileName.endsWith(".xlsx") ? fileName : `${fileName}.xlsx`);
 }
 
+// A summary with totals on the first sheet and the entries behind it (reports.js decides what goes in)
+export async function exportReport(report) {
+  if (!report.sections.some(s => s.rows.length)) return notify("Nothing to export yet.", "info");
+  try { const { saveReport } = await import("./excelReport.js"); await saveReport(report, new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })); }
+  catch (e) { notify(`Could not make the Excel file: ${e.message || e}`, "err"); }
+}
+
 // Several sheets in one workbook: sheets = [{ name, rows }]
 export function exportSheetsToExcel(fileName, sheets) {
   const wb = XLSX.utils.book_new();

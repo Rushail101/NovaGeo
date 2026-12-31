@@ -5,7 +5,8 @@ import * as cdb from "./complianceDb.js";
 import { useStore, upsertIn, removeIn, reload } from "./finStore.js";
 import { useAuth, canWrite } from "./auth.jsx";
 import { STATES, stateLabel, gstr1, outwardTotals, itcTotals, setOff, monthKey, monthLabel, fyOfDate, fyMonths, checkGSTIN, UQC } from "./taxLogic.js";
-import { fmt, fmtDate, today, notify, Badge, StatCard, FG, Modal, EmptyState, SearchBar, SetupNotice, exportSheetsToExcel, exportRowsToExcel } from "./ui.jsx";
+import { fmt, fmtDate, today, notify, Badge, StatCard, FG, Modal, EmptyState, SearchBar, SetupNotice, exportSheetsToExcel, exportReport } from "./ui.jsx";
+import { itcReport, gstr3bReport } from "./reports.js";
 
 const SETUP = "Run supabase/002_compliance.sql in the Supabase SQL editor (after 001_security.sql), then reload.";
 const prevMonth = () => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; };
@@ -160,16 +161,7 @@ function Gstr3b({ st }) {
   const unchecked = st.inward.filter(r => (r.claim_month || monthKey(r.bill_date)) === month && r.itc_eligible && r.in_2b == null);
 
   function exportIt() {
-    exportRowsToExcel(`GSTR3B-working-${month}`, [
-      { Table: "3.1(a) Outward taxable supplies", Taxable: out.taxable, IGST: out.igst, CGST: out.cgst, SGST: out.sgst },
-      { Table: "4(A)(5) All other ITC", Taxable: itc.taxable, IGST: itc.igst, CGST: itc.cgst, SGST: itc.sgst },
-      { Table: "ITC carried forward (entered)", IGST: +carry.igst || 0, CGST: +carry.cgst || 0, SGST: +carry.sgst || 0 },
-      { Table: "Paid through ITC: IGST credit", IGST: so.used.igst.igst, CGST: so.used.igst.cgst, SGST: so.used.igst.sgst },
-      { Table: "Paid through ITC: CGST credit", IGST: so.used.cgst.igst, CGST: so.used.cgst.cgst },
-      { Table: "Paid through ITC: SGST credit", IGST: so.used.sgst.igst, SGST: so.used.sgst.sgst },
-      { Table: "Tax payable in cash", IGST: so.cash.igst, CGST: so.cash.cgst, SGST: so.cash.sgst },
-      { Table: "ITC left after set-off", IGST: so.carryForward.igst, CGST: so.carryForward.cgst, SGST: so.carryForward.sgst },
-    ], "3B");
+    exportReport(gstr3bReport(monthLabel(month), out, itc, carry, so));
   }
 
   const Row = ({ label, v, cls }) => <tr className={cls}><td className="lbl">{label}</td><td className="num">{v.taxable != null ? fmt(v.taxable) : ""}</td><td className="num">{fmt(v.igst)}</td><td className="num">{fmt(v.cgst)}</td><td className="num">{fmt(v.sgst)}</td></tr>;
@@ -254,7 +246,7 @@ function ItcRegister({ st, purchases }) {
           <button className="btn btn-ghost btn-sm" onClick={importPurchases}>Pull from Purchases</button>
           <label className="btn btn-ghost btn-sm" style={{ cursor: "pointer" }}>Match GSTR-2B Excel<input type="file" accept=".xlsx,.xls" hidden onChange={e => { const file = e.target.files[0]; e.target.value = ""; if (file) parse2B(file).then(setMatch).catch(err => notify(err.message, "err")); }} /></label>
         </>}
-        <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel(`ITC-${month}`, rows.map(r => ({ Date: fmtDate(r.bill_date), "Bill no": r.bill_no, Supplier: r.supplier_name, GSTIN: r.supplier_gstin, Taxable: +r.taxable, IGST: +r.igst, CGST: +r.cgst, SGST: +r.sgst, Eligible: r.itc_eligible ? "Yes" : "No", Category: r.itc_category, "In 2B": r.in_2b == null ? "" : r.in_2b ? "Yes" : "No" })))}>Export</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => exportReport(itcReport(rows, monthLabel(month)))}>Export</button>
       </div>
       <div className="grid-auto">
         <StatCard label="Eligible ITC" value={fmt(tot.igst + tot.cgst + tot.sgst)} sub={`IGST ${fmt(tot.igst)} · CGST ${fmt(tot.cgst)} · SGST ${fmt(tot.sgst)}`} color="green" />

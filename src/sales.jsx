@@ -3,9 +3,10 @@ import React, { useMemo, useState } from "react";
 import * as cdb from "./complianceDb.js";
 import { useStore, reload, upsertIn, removeIn } from "./finStore.js";
 import { useAuth, canWrite } from "./auth.jsx";
-import { STATES, stateLabel, checkGSTIN, checkPAN, panFromGSTIN, computeInvoice, fyOfDate, monthKey, UQC } from "./taxLogic.js";
+import { STATES, stateLabel, checkGSTIN, checkPAN, panFromGSTIN, computeInvoice, fyOfDate, monthKey, monthLabel, UQC } from "./taxLogic.js";
 import { invoicePDF } from "./invoicePdf.js";
-import { fmt, fmtDate, today, isoDate, notify, Badge, StatCard, FG, Modal, EmptyState, SearchBar, SetupNotice, exportRowsToExcel } from "./ui.jsx";
+import { fmt, fmtDate, today, isoDate, notify, Badge, StatCard, FG, Modal, EmptyState, SearchBar, SetupNotice, exportReport } from "./ui.jsx";
+import { customerReport, salesReport, ageingReport } from "./reports.js";
 
 const SETUP = "Run supabase/002_compliance.sql in the Supabase SQL editor (after 001_security.sql), then reload.";
 const DOC_LABEL = { invoice: "Invoice", credit_note: "Credit note", debit_note: "Debit note" };
@@ -35,7 +36,7 @@ export function CustomersView() {
           <h3>Customers <span className="mono" style={{ color: "var(--text3)" }}>· {st.customers.length}</span></h3>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <SearchBar value={q} onChange={setQ} placeholder="Search name, GSTIN, state…" />
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("Customers", st.customers.map(c => ({ Name: c.name, GSTIN: c.gstin, PAN: c.pan, State: stateLabel(c.state_code), Contact: c.contact, Phone: c.phone, Email: c.email, Address: c.address, "Credit days": c.credit_days })))}>Export</button>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(customerReport(st.customers, st.invoices, balances(st.invoices, st.receipts), stateLabel))}>Export</button>
             {canWrite(role) && <button className="btn btn-primary btn-sm" onClick={() => setEdit({ credit_days: 30, state_code: "36" })}>+ Customer</button>}
           </div>
         </div>
@@ -171,12 +172,7 @@ export function SalesInvoicesView({ bankTxns = [], bankLabels = {}, onLabel }) {
   }
 
   function exportList() {
-    exportRowsToExcel("Sales-register", rows.map(i => ({
-      Type: DOC_LABEL[i.doc_type], Number: i.invoice_no, Date: fmtDate(i.invoice_date), Status: i.status, Customer: i.bill_name, GSTIN: i.bill_gstin,
-      "Place of supply": stateLabel(i.place_of_supply), Taxable: +i.taxable_total, CGST: +i.cgst, SGST: +i.sgst, IGST: +i.igst, "Round off": +i.round_off,
-      Total: +i.grand_total, Received: bal.byInvoice[i.id]?.paid || 0, Balance: bal.byInvoice[i.id]?.balance ?? 0,
-      "E-way bill": i.eway_bill_no, Vehicle: i.vehicle_no, IRN: i.irn,
-    })), "Sales");
+    exportReport(salesReport(rows, bal, { docLabel: t => DOC_LABEL[t] || t, stateLabel, filter: [month ? monthLabel(month) : "All months", type ? `${DOC_LABEL[type]}s only` : "", q ? `matching "${q}"` : ""].filter(Boolean).join(", ") }));
   }
 
   return (
@@ -269,7 +265,7 @@ function Ageing({ invoices, customers, bal, onReceipt }) {
   return (
     <div className="table-wrap">
       <div className="table-toolbar"><h3>Receivables ageing <span className="mono" style={{ color: "var(--text3)" }}>· by days past due date</span></h3>
-        <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("Receivables-ageing", list.flatMap(r => r.list.map(i => ({ Customer: r.name, Invoice: i.invoice_no, Date: fmtDate(i.invoice_date), Due: fmtDate(i.due_date), "Days overdue": Math.max(0, i.days), Balance: i.balance }))))}>Export</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => exportReport(ageingReport(list, buckets))}>Export</button>
       </div>
       {!list.length ? <EmptyState icon="✅" message="Nothing outstanding" /> : (
         <div className="table-scroll"><table>

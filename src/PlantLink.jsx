@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import * as pdb from "./plantDb.js";
 import * as db from "./db.js";
 import { matchPlant, uninvoiced, readCode, LIMIT } from "./plantMatch.js";
-import { fmt, fmtDate, notify, BadgeComponent as Badge, StatCard, FG, Modal, EmptyState, exportRowsToExcel } from "./ui.jsx";
+import { fmt, fmtDate, notify, BadgeComponent as Badge, StatCard, FG, Modal, EmptyState, exportReport } from "./ui.jsx";
+import { weightReport } from "./reports.js";
 import { useAuth, canWrite } from "./auth.jsx";
 
 const kg = v => `${Math.round(v).toLocaleString("en-IN")} kg`;
@@ -110,7 +111,7 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
 
         <div className="config-card">
           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}><h3 style={{ margin: 0 }}>Invoice weight against weighbridge</h3>
-            <button className="btn btn-ghost btn-sm" onClick={() => exportRowsToExcel("quartz_weights", m.rows.map(r => ({ Date: r.p.date, Supplier: r.p.supplierName, Invoice: r.p.invoiceNo, InvoiceKg: r.bill, ReceivedKg: r.net, DifferenceKg: r.diff, Percent: +r.pct.toFixed(2), Trucks: r.trucks.map(t => t.vehicle).join(", "), ValueInclGST: r.value, Status: STATUS[r.p.weightStatus] || (r.open ? "Open" : ""), Credit: r.credit, Note: r.p.weightNote })))}>Export Excel</button></div>
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(weightReport(m, r => STATUS[r.p.weightStatus] || (r.open ? "Open" : "")))}>Export Excel</button></div>
           <p style={{ fontSize: 12, color: "var(--text3)", margin: "6px 0 10px" }}>Counted as short from {LIMIT}% below the invoice. Smaller differences are normal between two weighbridges.</p>
           {m.suppliers.length > 0 && <div style={{ display: "flex", gap: 22, flexWrap: "wrap", marginBottom: 12 }}>{m.suppliers.map(s => <div key={s.name}><div style={{ fontSize: 11.5, color: "var(--text3)" }}>{s.name}, {plural(s.n, "invoice")}</div><b style={{ color: s.net < s.bill * (1 - LIMIT / 100) ? "var(--red)" : "var(--text)" }}>{gapText({ diff: s.net - s.bill, pct: s.bill ? (s.net - s.bill) / s.bill * 100 : 0 })}</b></div>)}</div>}
           {!m.rows.length ? <EmptyState icon="⚖" message="No truck is joined to a purchase yet" sub="Use the list above, or enter the same invoice number in both apps." /> :
