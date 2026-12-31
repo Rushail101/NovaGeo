@@ -1,7 +1,7 @@
 // Tax settings and supplier tax details.
 import React, { useState } from "react";
 import * as cdb from "./complianceDb.js";
-import { useStore, upsertIn, reload } from "./finStore.js";
+import { useStore, upsertIn, removeIn, reload } from "./finStore.js";
 import { useAuth, canWrite } from "./auth.jsx";
 import { STATES, checkGSTIN, checkPAN, panFromGSTIN } from "./taxLogic.js";
 import { notify, FG, Modal, EmptyState, SearchBar, SetupNotice, exportRowsToExcel } from "./ui.jsx";
@@ -84,6 +84,15 @@ export function SuppliersFullView({ onChanged }) {
     const p = checkPAN(edit.pan); if (p) return notify(p, "err");
     try { const row = await cdb.saveSupplierFull(edit); upsertIn("suppliers", row); onChanged?.(edit.id ? st.suppliers.map(x => (x.id === row.id ? row : x)) : [...st.suppliers, row]); setEdit(null); notify("Supplier saved", "ok"); } catch (e) { notify(e.message, "err"); }
   }
+  async function del(s) {
+    try {
+      const use = await cdb.supplierUse(s.id);
+      if (use.length) return notify(`${s.name} has ${use.join(", ")}, so it cannot be deleted. Delete those or move them to another supplier first.`, "err");
+      if (!confirm(`Delete ${s.name}? This cannot be undone.`)) return;
+      await cdb.deleteSupplier(s.id);
+      removeIn("suppliers", s.id); onChanged?.(st.suppliers.filter(x => x.id !== s.id)); notify("Supplier deleted", "ok");
+    } catch (e) { notify(e.code === "23503" ? `${s.name} is used in other entries, so it cannot be deleted.` : e.message, "err"); }
+  }
   const set = k => e => setEdit(x => ({ ...x, [k]: e.target.value }));
   return (
     <>
@@ -100,7 +109,7 @@ export function SuppliersFullView({ onChanged }) {
             <td className="mono">{s.gstin || "—"}</td><td className="mono" style={{ color: s.pan ? undefined : "var(--red)" }}>{s.pan || "missing"}</td>
             <td>{s.entity_type || "—"}</td><td>{st.tdsSections.find(x => x.key === s.tds_section)?.old_section || "—"}</td>
             <td>{[s.contact, s.phone].filter(Boolean).join(" · ")}</td>
-            <td className="r">{canWrite(role) && <button className="btn btn-ghost btn-sm" onClick={() => setEdit({ ...s })}>Edit</button>}</td>
+            <td className="r">{canWrite(role) && <button className="btn btn-ghost btn-sm" onClick={() => setEdit({ ...s })}>Edit</button>}{canWrite(role) && <button className="btn btn-danger btn-sm" style={{ marginLeft: 6 }} aria-label={`Delete ${s.name}`} onClick={() => del(s)}>Delete</button>}</td>
           </tr>)}</tbody></table></div>}
       </div>
       {edit && <Modal title={edit.id ? `Edit ${edit.name}` : "New supplier"} onClose={() => setEdit(null)} size="modal-lg" foot={<><button className="btn btn-ghost" onClick={() => setEdit(null)}>Cancel</button><button className="btn btn-primary" onClick={save}>Save</button></>}>

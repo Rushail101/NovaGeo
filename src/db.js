@@ -126,7 +126,6 @@ export async function saveSupplier(data, id) {
                  : await q1(supabase.from('suppliers').insert(row).select().single());
   return { id: res.id, name: res.name, contact: res.contact, phone: res.phone, address: res.address };
 }
-export async function deleteSupplier(id) { await must(supabase.from('suppliers').delete().eq('id', id)); }
 
 // ── COMMERCIAL SUB-LEDGERS ───────────────────────────────────────────────────
 function asPurchase(p) {

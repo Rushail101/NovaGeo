@@ -56,6 +56,18 @@ export async function saveSupplierFull(s) {
     : run(supabase.from("suppliers").insert(row).select().single());
 }
 
+// Asks the database, not the screen, so entries added on another device count too
+export async function supplierUse(id) {
+  const n = await Promise.all([["purchases", "purchase"], ["gst_inward", "GST bill"], ["tds_entries", "TDS entry"]].map(async ([table, word]) => {
+    try { return [(await run(supabase.from(table).select("id").eq("supplier_id", id))).length, word]; } catch (e) { if (isMissingTable(e)) return [0, word]; throw e; }
+  }));
+  return n.filter(([k]) => k).map(([k, w]) => `${k} ${k === 1 ? w : w === "TDS entry" ? "TDS entries" : w + "s"}`);
+}
+export async function deleteSupplier(id) {
+  const gone = await run(supabase.from("suppliers").delete().eq("id", id).select("id"));
+  if (!gone.length) throw new Error("Not deleted. It may already be gone, or this login cannot delete. Reload the page and check.");
+}
+
 // ── Sales invoices ────────────────────────────────────────────────────────────
 export const loadInvoices = () => run(fetchAll(() => supabase.from("sales_invoices").select("*").order("invoice_date", { ascending: false }).order("id", { ascending: false })));
 export const loadReceipts = () => run(fetchAll(() => supabase.from("invoice_receipts").select("*").order("receipt_date", { ascending: false }).order("id")));
