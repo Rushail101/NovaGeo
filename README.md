@@ -25,6 +25,7 @@ The plant (operations) app is a separate project. The two talk through **Plant L
 | `supabase/002_compliance.sql` | Customers, GST sales invoices & receipts, ITC register, TDS register & rates |
 | `supabase/003_capital_projects.sql` | Tables for Capital & Infra › Projects & Dues (this screen could not save before) |
 | `supabase/004_plant_link.sql` | Connection to the plant app, trucks per purchase, weight claims |
+| `supabase/005_missing_columns.sql` | Columns older databases lack, such as the bank payment on a purchase |
 
 ## Plant Link
 Connects the plant app with one code: plant app > Plant setup > Finance app > Make a connection code, then paste it under
