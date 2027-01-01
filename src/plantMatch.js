@@ -22,10 +22,8 @@ export function matchPlant({ trucks = [], purchases = [], links = [], suppliers 
   });
   const since = trucks.reduce((a, t) => (!a || t.date < a ? t.date : a), "");
   const rows = purchases.filter(p => got[p.id]).map(p => {
-    const l = got[p.id], net = sum(l, t => t.net), bill = Math.round(p.quantityMT * 1e6) / 1e3, diff = net - bill, pct = bill ? (diff / bill) * 100 : 0, short = diff < 0 && -pct > LIMIT;
-    const value = short ? Math.round((-diff / 1000) * p.ratePerMT * (1 + p.gstPct / 100) * 100) / 100 : 0, credit = +p.weightCredit || 0, paper = billedKg(l);
-    const open = short && !["settled", "accepted"].includes(p.weightStatus);
-    return { p, trucks: l, net, bill, diff, pct, short, value, credit, open, left: open ? Math.max(0, value - credit) : 0, typo: paper > 0 && Math.abs(paper - bill) > 1 ? paper : 0 };
+    const l = got[p.id], net = sum(l, t => t.net), bill = Math.round(p.quantityMT * 1e6) / 1e3, diff = net - bill, paper = billedKg(l);
+    return { p, trucks: l, net, bill, diff, credit: +p.weightCredit || 0, closed: closed(p), typo: paper > 0 && Math.abs(paper - bill) > 1 ? paper : 0 };
   }).sort((a, b) => (b.p.date || "").localeCompare(a.p.date || ""));
 
   // Trucks without a purchase, together when they came on one invoice
@@ -39,9 +37,32 @@ export function matchPlant({ trucks = [], purchases = [], links = [], suppliers 
   }).sort((a, b) => b.date.localeCompare(a.date));
   const missing = since ? free.filter(p => p.date >= since) : [];
 
-  const sup = {};
-  rows.forEach(r => { const s = (sup[r.p.supplierName] ||= { name: r.p.supplierName, n: 0, bill: 0, net: 0, value: 0, credit: 0, left: 0 }); s.n++; s.bill += r.bill; s.net += r.net; s.value += r.value; s.credit += r.credit; s.left += r.left; });
-  return { rows, unbilled, missing, suppliers: Object.values(sup).sort((a, b) => a.net - a.bill - (b.net - b.bill)), byPurchase: Object.fromEntries(rows.map(r => [r.p.id, r])), open: rows.filter(r => r.open), left: sum(rows, r => r.left), credit: sum(purchases, p => p.weightCredit) };
+  const accounts = weightAccounts({ rows, unbilled, purchases, missing });
+  return { rows, unbilled, missing, accounts, byPurchase: Object.fromEntries(rows.map(r => [r.p.id, r])), open: accounts.filter(a => a.left > 0), left: sum(accounts, a => a.left), credit: sum(purchases, p => p.weightCredit) };
+}
+
+// Suppliers even out their invoices over two or three trucks, so one invoice says little. Each supplier has one running account:
+// everything invoiced against everything received. Invoices marked settled or accepted are closed, together with their trucks.
+const closed = p => ["settled", "accepted"].includes(p.weightStatus);
+function weightAccounts({ rows, unbilled, purchases, missing }) {
+  const list = [], of = name => list.find(a => sameFirm(a.name, name)) || (list.push({ name, invoices: [], waiting: [], loose: [], lines: [] }), list.at(-1));
+  const first = [...rows.map(r => r.p), ...missing].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  first.forEach(p => { if (!closed(p)) of(p.supplierName); });
+  rows.forEach(r => { if (closed(r.p)) return; const a = of(r.p.supplierName); a.invoices.push(r); });
+  missing.forEach(p => { if (!closed(p)) of(p.supplierName).waiting.push(p); });
+  unbilled.forEach(u => of(u.supplier).loose.push(...u.trucks));
+  const pct = (d, b) => (b ? (d / b) * 100 : 0), w = p => Math.round(p.quantityMT * 1e6) / 1e3;
+  return list.map(a => {
+    const ps = [...a.invoices.map(r => r.p), ...a.waiting], wait = sum(a.waiting, w), looseNet = sum(a.loose, t => t.net), known = { bill: sum(a.invoices, r => r.bill), net: sum(a.invoices, r => r.net) };
+    const bill = known.bill + wait, net = known.net + looseNet, diff = net - bill, near = known.net - known.bill, kgs = sum(ps, p => p.quantityMT), rate = kgs ? sum(ps, p => p.quantityMT * p.ratePerMT * (1 + p.gstPct / 100)) / kgs : 0;
+    // Short only when the total is short, and still is after leaving out invoices whose truck has not come and trucks not invoiced yet
+    const short = diff < 0 && near < 0 && -pct(diff, bill) > LIMIT && -pct(near, known.bill) > LIMIT ? Math.min(-diff, -near) : 0;
+    const credit = sum(ps, p => p.weightCredit), value = Math.round((short / 1000) * rate * 100) / 100;
+    let bal = 0;
+    const lines = [...ps.map(p => ({ date: p.date || "", what: "Invoice", ref: p.invoiceNo || p.poNo || "no number", bill: w(p), net: 0 })), ...[...a.invoices.flatMap(r => r.trucks), ...a.loose].map(t => ({ date: t.date, what: "Truck", ref: t.vehicle, bill: 0, net: t.net }))]
+      .sort((x, y) => x.date.localeCompare(y.date) || (x.what === "Invoice" ? -1 : 1) - (y.what === "Invoice" ? -1 : 1)).map(x => ({ ...x, balance: (bal += x.net - x.bill) }));
+    return { ...a, n: ps.length, bill, net, diff, pct: pct(diff, bill), near, known, wait, looseNet, short, value, credit, left: Math.max(0, Math.round((value - credit) * 100) / 100), lines };
+  }).sort((a, b) => b.left - a.left || a.name.localeCompare(b.name));
 }
 
 // Trucks sent to customers whose invoice is not in Sales Invoices

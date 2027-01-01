@@ -78,12 +78,12 @@ export function loanReport(lenders, entries, kindLabel) {
     lists: [{ name: "Entries", rows: oldFirst(entries), cols: [{ h: "Date", t: "date", v: e => e.date }, { h: "Lender", v: e => e.lender }, { h: "What", v: e => kindLabel(e.kind) }, { h: "Vendor", opt: true, v: e => e.vendorName }, { h: "Note", opt: true, v: e => clip(e.note) }, { h: "Amount", t: "rs", sum: false, v: e => e.amount }] }] };
 }
 
-export function weightReport(m, statusLabel) {
-  const pct = (d, b) => (b ? d / b : null), B = add(m.rows, r => r.bill), N = add(m.rows, r => r.net);
-  return { file: "Quartz weights", title: "Quartz weight: invoice against weighbridge", note: "A minus means less arrived than the invoice says",
-    facts: [["On invoices", B / 1000, "t"], ["Received", N / 1000, "t"], ["Difference", (N - B) / 1000, "t"], ["Credits received", add(m.rows, r => r.credit), "rs"], ["Still to claim", m.left, "rs"]],
-    sections: [{ title: "By supplier", rows: m.suppliers, cols: [{ h: "Supplier", v: s => s.name }, { h: "Invoices", t: "n", v: s => s.n }, { h: "On invoices (t)", t: "t", v: s => s.bill / 1000 }, { h: "Received (t)", t: "t", v: s => s.net / 1000 }, { h: "Difference (t)", t: "t", v: s => (s.net - s.bill) / 1000 }, { h: "Difference %", t: "pct", tot: pct(N - B, B), v: s => pct(s.net - s.bill, s.bill) }, { h: "Credit", t: "rs", v: s => s.credit }, { h: "Still to claim", t: "rs", v: s => s.left }] }],
-    lists: [{ name: "Invoices", rows: oldFirst(m.rows, r => r.p.date), cols: [{ h: "Date", t: "date", v: r => r.p.date }, { h: "Supplier", v: r => r.p.supplierName }, { h: "Invoice", v: r => r.p.invoiceNo }, { h: "Invoice (kg)", t: "kg", v: r => r.bill }, { h: "Received (kg)", t: "kg", v: r => r.net }, { h: "Difference (kg)", t: "kg", v: r => r.diff }, { h: "Difference %", t: "pct", tot: pct(N - B, B), v: r => r.pct / 100 }, { h: "Status", v: r => statusLabel(r) }, { h: "Credit", t: "rs", opt: true, v: r => r.credit }] }] };
+export function weightReport(m) {
+  const A = m.accounts, pct = (d, b) => (b ? d / b : null), B = add(A, a => a.bill), N = add(A, a => a.net);
+  return { file: "Quartz weights", title: "Quartz weight: invoices against weighbridge", note: "Totals of each supplier, without what is already settled. A minus means it is still to be received.",
+    facts: [["On invoices", B / 1000, "t"], ["Received", N / 1000, "t"], ["Difference", (N - B) / 1000, "t"], ["Short, still to claim", m.left, "rs"]],
+    sections: [{ title: "By supplier", rows: A, cols: [{ h: "Supplier", v: a => a.name }, { h: "Invoices", t: "n", v: a => a.n }, { h: "On invoices (t)", t: "t", v: a => a.bill / 1000 }, { h: "Received (t)", t: "t", v: a => a.net / 1000 }, { h: "Difference (t)", t: "t", v: a => a.diff / 1000 }, { h: "Difference %", t: "pct", tot: pct(N - B, B), v: a => pct(a.diff, a.bill) }, { h: "Invoices without a truck (t)", t: "t", opt: true, v: a => a.wait / 1000 }, { h: "Credit", t: "rs", opt: true, v: a => a.credit }, { h: "Still to claim", t: "rs", v: a => a.left }] }],
+    lists: [{ name: "Running account", rows: A.flatMap(a => a.lines.map(x => ({ ...x, a }))), cols: [{ h: "Supplier", v: x => x.a.name }, { h: "Date", t: "date", v: x => x.date }, { h: "Invoice or truck", v: x => `${x.what} ${x.ref}` }, { h: "Invoiced (kg)", t: "kg", v: x => x.bill }, { h: "Received (kg)", t: "kg", v: x => x.net }, { h: "Balance (kg)", t: "kg", sum: false, v: x => x.balance }] }] };
 }
 
 const contact = ["name", "contact", "phone"], person = { contact: { h: "Contact", v: x => x.contact }, phone: { h: "Phone", v: x => x.phone }, name: { h: "Name", v: x => x.name } };

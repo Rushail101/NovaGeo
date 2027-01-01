@@ -9,7 +9,10 @@ import { useAuth, canWrite } from "./auth.jsx";
 
 const kg = v => `${Math.round(v).toLocaleString("en-IN")} kg`;
 const plural = (n, a, b = a + "s") => `${n} ${n === 1 ? a : b}`;
-export const gapText = r => (Math.abs(r.diff) < 1 ? "Same weight" : `${kg(Math.abs(r.diff))} ${r.diff < 0 ? "short" : "extra"} (${Math.abs(r.pct).toFixed(1)}%)`);
+const tons = v => `${(v / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} t`;
+// One supplier's running weight account, in a sentence
+export const balanceText = a => (Math.abs(a.diff) < 1 ? "Even" : a.diff < 0 ? `${kg(-a.diff)} still to receive` : `${kg(a.diff)} more received than invoiced`);
+export const receivedText = r => `${kg(r.net)}${r.trucks.length > 1 ? `, ${r.trucks.length} trucks` : ""}`;
 const STATUS = { claimed: "Claimed from supplier", settled: "Settled", accepted: "Accepted, no claim" };
 
 // Loaded after the books, so a slow or missing connection never holds up the app
@@ -48,6 +51,8 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
   const [busy, setBusy] = useState(false);
   const [edit, setEdit] = useState(null);
   const [pick, setPick] = useState(null);
+  const [openAcc, setOpenAcc] = useState(null);
+  const [close, setClose] = useState(null);
   const { m, data } = plant;
   const run = async (fn, msg) => { setBusy(true); try { await fn(); if (msg) notify(msg, "ok"); return true; } catch (e) { notify(e.message, "err"); return false; } finally { setBusy(false); } };
 
@@ -76,7 +81,16 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
     if (credit < 0) return notify("The credit cannot be below 0.", "err");
     await run(async () => { const p = await db.savePurchaseWeight(edit.r.p.id, { status: edit.status || null, credit, note: edit.note.trim() || null }); setPurchases(ps => ps.map(x => (x.id === p.id ? p : x))); setEdit(null); }, "Saved");
   }
-  const message = r => `Dear ${r.p.supplierName}, invoice ${r.p.invoiceNo || `dated ${fmtDate(r.p.date)}`} is for ${kg(r.bill)}. Our weighbridge received ${kg(r.net)} (${r.trucks.map(t => `${t.vehicle} on ${fmtDate(t.date)}`).join(", ")}). It is ${kg(-r.diff)} short. Please issue a credit note of ${fmt(r.left)} including GST.`;
+  const message = a => `Dear ${a.name}, on the ${plural(a.invoices.length, "invoice")} ${a.invoices.map(r => r.p.invoiceNo).filter(Boolean).join(", ")} you billed ${kg(a.known.bill)}. Our weighbridge received ${kg(a.known.net)} against them. In total ${kg(a.short)} is short. Please issue a credit note of ${fmt(a.left)} including GST, or send the balance.`;
+  async function saveClose() {
+    const a = close.a, credit = +close.credit || 0, ps = [...a.invoices.map(r => r.p), ...(close.all ? a.waiting : [])].sort((x, y) => (x.date || "").localeCompare(y.date || "")), end = ps.at(-1);
+    if (credit < 0) return notify("The credit cannot be below 0.", "err");
+    await run(async () => {
+      if (a.loose.length) await plant.join(a.loose.map(t => t.id), end.id); // so that these trucks are not counted again
+      const done = await db.settleWeights(ps.map(p => p.id), end.id, { credit: (+end.weightCredit || 0) + credit, note: [end.weightNote, close.note.trim()].filter(Boolean).join(". ") || null });
+      setPurchases(l => l.map(x => done.find(d => d.id === x.id) || x)); setClose(null);
+    }, "Account closed. The next invoice and truck start from zero.");
+  }
 
   return (
     <div>
@@ -89,7 +103,7 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
 
       {data && <>
         <div className="stats-grid">
-          <StatCard label="Short, still open" value={fmt(m.left)} color="red" sub={`${plural(m.open.length, "invoice")}, with GST`} />
+          <StatCard label="Short, still open" value={fmt(m.left)} color="red" sub={m.open.length ? `${plural(m.open.length, "supplier")}, with GST` : "No supplier is short in total"} />
           <StatCard label="Credits received" value={fmt(m.credit)} color="green" sub="Taken off what you owe" />
           <StatCard label="Trucks without a purchase" value={m.unbilled.reduce((a, u) => a + u.trucks.length, 0)} color="amber" sub="Arrived, not entered here" />
           <StatCard label="Sent without an invoice" value={plant.noInvoice.length} color="blue" sub="Trucks to customers" />
@@ -111,18 +125,33 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
 
         <div className="config-card">
           <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap", alignItems: "center" }}><h3 style={{ margin: 0 }}>Invoice weight against weighbridge</h3>
-            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(weightReport(m, r => STATUS[r.p.weightStatus] || (r.open ? "Open" : "")))}>Export Excel</button></div>
-          <p style={{ fontSize: 12, color: "var(--text3)", margin: "6px 0 10px" }}>Counted as short from {LIMIT}% below the invoice. Smaller differences are normal between two weighbridges.</p>
-          {m.suppliers.length > 0 && <div style={{ display: "flex", gap: 22, flexWrap: "wrap", marginBottom: 12 }}>{m.suppliers.map(s => <div key={s.name}><div style={{ fontSize: 11.5, color: "var(--text3)" }}>{s.name}, {plural(s.n, "invoice")}</div><b style={{ color: s.net < s.bill * (1 - LIMIT / 100) ? "var(--red)" : "var(--text)" }}>{gapText({ diff: s.net - s.bill, pct: s.bill ? (s.net - s.bill) / s.bill * 100 : 0 })}</b></div>)}</div>}
+            <button className="btn btn-ghost btn-sm" onClick={() => exportReport(weightReport(m))}>Export Excel</button></div>
+          <p style={{ fontSize: 12, color: "var(--text3)", margin: "6px 0 10px" }}>Suppliers even out their invoices over several trucks, so only the total of each supplier counts. It is called short from {LIMIT}% below the invoices; smaller differences are normal between two weighbridges.</p>
+          {m.accounts.map(a => { const show = openAcc === a.name; return <div key={a.name} className="wacc">
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0 }}><b>{a.name}</b><div style={{ fontSize: 20, fontWeight: 700, margin: "2px 0", color: a.short ? "var(--red)" : "var(--text)" }}>{balanceText(a)}</div>
+                <div style={{ fontSize: 12.5, color: "var(--text2)" }}>{plural(a.n, "invoice")}, {tons(a.bill)}. Received {tons(a.net)}.</div></div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}><button className="btn btn-ghost btn-sm" aria-expanded={show} onClick={() => setOpenAcc(show ? null : a.name)}>{show ? "Hide" : "Show"} account</button>
+                {a.left > 0 && <button className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard?.writeText(message(a)).then(() => notify("Message copied", "ok"), () => notify("Could not copy", "err"))}>Copy message to supplier</button>}
+                {write && a.invoices.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => setClose({ a, credit: "", note: "", all: false })}>Close account</button>}</div>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text3)", marginTop: 4, lineHeight: 1.6 }}>
+              {a.waiting.length > 0 && <div>{tons(a.wait)} is on {a.waiting.length === 1 ? `invoice ${a.waiting[0].invoiceNo || fmtDate(a.waiting[0].date)}, which has` : `${a.waiting.length} invoices that have`} no truck yet.{a.invoices.length > 0 ? ` Without ${a.waiting.length === 1 ? "it" : "them"}, ${Math.abs(a.near) < 1 ? "the rest is even" : `you received ${kg(Math.abs(a.near))} ${a.near < 0 ? "less" : "more"} than invoiced`}.` : ""}</div>}
+              {a.loose.length > 0 && <div>{plural(a.loose.length, "truck")} ({tons(a.looseNet)}) {a.loose.length === 1 ? "is" : "are"} counted here but not joined to an invoice.</div>}
+              {a.short > 0 && <div style={{ color: "var(--red)" }}>{kg(a.short)} short, worth {fmt(a.value)} with GST{a.credit > 0 ? `. Credit received ${fmt(a.credit)}, ${a.left > 0 ? `${fmt(a.left)} still open` : "nothing left open"}` : ""}.</div>}</div>
+            {show && <div style={{ marginTop: 8 }}>{[...a.lines].reverse().map((x, i) => <div key={i} className="plant-row" style={{ flexWrap: "nowrap" }}><span>{x.what} {x.ref}<div style={{ fontSize: 11.5, color: "var(--text3)" }}>{fmtDate(x.date)}</div></span>
+              <span className="mono" style={{ textAlign: "right", whiteSpace: "nowrap" }}>{x.bill ? `−${kg(x.bill)}` : `+${kg(x.net)}`}<div style={{ fontSize: 11.5, color: "var(--text3)" }}>balance {x.balance > 0 ? "+" : x.balance < 0 ? "−" : ""}{kg(Math.abs(x.balance))}</div></span></div>)}
+              <p style={{ fontSize: 11.5, color: "var(--text3)", margin: "6px 0 0" }}>Below zero: still to receive. Above zero: received more than invoiced.</p></div>}
+          </div>; })}
+          {m.rows.length > 0 && <h4 style={{ margin: "18px 0 8px", fontSize: 13 }}>Which trucks came on which invoice</h4>}
           {!m.rows.length ? <EmptyState icon="⚖" message="No truck is joined to a purchase yet" sub="Use the list above, or enter the same invoice number in both apps." /> :
-            <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier, invoice</th><th className="r">Invoice</th><th className="r">Received</th><th>Difference</th><th className="r">Value</th><th>Status</th><th /></tr></thead>
+            <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier, invoice</th><th className="r">Invoice</th><th className="r">Received</th><th className="r">Credit</th><th>Status</th><th /></tr></thead>
               <tbody>{m.rows.map(r => <tr key={r.p.id}>
                 <td className="mono" style={{ fontSize: 11 }}>{fmtDate(r.p.date)}</td>
                 <td>{r.p.supplierName}<div style={{ fontSize: 11, color: "var(--text3)" }}>{r.p.invoiceNo || "no number"}, {r.trucks.map(t => t.vehicle).join(", ")}</div>{r.typo > 0 && <div style={{ fontSize: 11, color: "var(--amber)" }}>The plant typed {kg(r.typo)} from the invoice. Check which is right.</div>}</td>
                 <td className="r mono">{kg(r.bill)}</td><td className="r mono">{kg(r.net)}</td>
-                <td style={{ color: r.short ? "var(--red)" : "var(--text2)", fontWeight: r.short ? 700 : 400 }}>{gapText(r)}</td>
-                <td className="r mono">{r.short ? fmt(r.value) : "—"}{r.credit > 0 && <div style={{ fontSize: 11, color: "var(--green)" }}>credit {fmt(r.credit)}</div>}</td>
-                <td>{r.p.weightStatus ? <Badge type={r.p.weightStatus === "claimed" ? "amber" : "green"}>{STATUS[r.p.weightStatus]}</Badge> : r.short ? <Badge type="red">Open</Badge> : <Badge type="muted">Fine</Badge>}{r.p.weightNote && <div style={{ fontSize: 11, color: "var(--text3)" }}>{r.p.weightNote}</div>}</td>
+                <td className="r mono">{r.credit > 0 ? fmt(r.credit) : ""}</td>
+                <td>{r.p.weightStatus ? <Badge type={r.closed ? "green" : "amber"}>{STATUS[r.p.weightStatus]}</Badge> : <span style={{ fontSize: 12, color: "var(--text3)" }}>In the running account</span>}{r.p.weightNote && <div style={{ fontSize: 11, color: "var(--text3)" }}>{r.p.weightNote}</div>}</td>
                 <td className="r">{write && <button className="btn btn-ghost btn-sm" onClick={() => setEdit({ r, status: r.p.weightStatus || "", credit: r.credit ? String(r.credit) : "", note: r.p.weightNote || "" })}>Update</button>}</td>
               </tr>)}</tbody></table></div>}
         </div>
@@ -143,13 +172,19 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
         <FG label="Purchase"><select value={pick.id} onChange={e => setPick({ ...pick, id: e.target.value })}><option value="">Choose…</option>{[...purchases].sort((a, b) => Math.abs(new Date(a.date) - new Date(pick.u.date)) - Math.abs(new Date(b.date) - new Date(pick.u.date))).map(p => <option key={p.id} value={p.id}>{fmtDate(p.date)} · {p.supplierName} · {p.invoiceNo || "no number"} · {kg(p.quantityMT * 1000)}</option>)}</select></FG>
       </Modal>}
 
+      {close && <Modal title={`Close the account of ${close.a.name}`} onClose={() => setClose(null)} foot={<><button className="btn btn-ghost" onClick={() => setClose(null)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={saveClose}>Close account</button></>}>
+        <p style={{ fontSize: 13, marginBottom: 10, lineHeight: 1.6 }}>Use this when you and the supplier agree on the weights so far. {plural(close.a.invoices.length, "invoice")} ({tons(close.a.known.bill)}) and everything received ({tons(close.a.net)}) are marked settled, and the account starts again from zero.</p>
+        {close.a.waiting.length > 0 && <label className="check" style={{ marginBottom: 10 }}><input type="checkbox" checked={close.all} onChange={e => setClose({ ...close, all: e.target.checked })} /> <span>Also close {close.a.waiting.map(p => p.invoiceNo || fmtDate(p.date)).join(", ")} ({tons(close.a.wait)}), which {close.a.waiting.length === 1 ? "has" : "have"} no truck</span></label>}
+        <div className="form-row cols-2"><FG label="Credit from supplier (₹, with GST)" note="Leave empty if there is none. It is taken off what you owe them."><input type="number" min="0" value={close.credit} onChange={e => setClose({ ...close, credit: e.target.value })} /></FG>
+          <FG label="Note"><input value={close.note} onChange={e => setClose({ ...close, note: e.target.value })} placeholder="Credit note number, who you spoke to" /></FG></div>
+      </Modal>}
+
       {edit && <Modal title={`${edit.r.p.supplierName}, ${edit.r.p.invoiceNo || fmtDate(edit.r.p.date)}`} onClose={() => setEdit(null)} foot={<><button className="btn btn-ghost" onClick={() => setEdit(null)}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={saveClaim}>Save</button></>}>
-        <p style={{ fontSize: 13, marginBottom: 10 }}>Invoice {kg(edit.r.bill)}, received {kg(edit.r.net)}: <b>{gapText(edit.r)}</b>{edit.r.short ? `, worth ${fmt(edit.r.value)} with GST` : ""}.</p>
+        <p style={{ fontSize: 13, marginBottom: 10 }}>Invoice {kg(edit.r.bill)}, received {kg(edit.r.net)}. Settled and accepted invoices leave the running account, together with their trucks.</p>
         <div className="form-row cols-2"><FG label="What happened"><select value={edit.status} onChange={e => setEdit({ ...edit, status: e.target.value })}><option value="">Nothing yet</option>{Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></FG>
           <FG label="Credit from supplier (₹, with GST)" note="Taken off what you still owe them."><input type="number" min="0" value={edit.credit} onChange={e => setEdit({ ...edit, credit: e.target.value })} /></FG></div>
         <FG label="Note"><input value={edit.note} onChange={e => setEdit({ ...edit, note: e.target.value })} placeholder="Credit note number, who you spoke to" /></FG>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-          {edit.r.left > 0 && <button className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard?.writeText(message(edit.r)).then(() => notify("Message copied", "ok"), () => notify("Could not copy", "err"))}>Copy message to supplier</button>}
           {edit.r.trucks.some(t => plant.links.some(l => l.id === t.id)) && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(() => plant.part(edit.r.trucks.map(t => t.id)), "Trucks separated").then(ok => ok && setEdit(null))}>Wrong truck, separate</button>}
         </div>
       </Modal>}

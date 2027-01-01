@@ -11,7 +11,8 @@ import { parseBankDate, toTable, cleanRef, cleanText, tableLines } from "./bankM
 import { ImportPreview, DoublesPanel, useDoubles } from "./BankImport.jsx";
 import { buildLedger, groupTxns, repeats, purchaseKey } from "./ledger.js";
 import { useStore } from "./finStore.js";
-import { usePlant, PlantLinkView, gapText } from "./PlantLink.jsx";
+import { sameFirm } from "./plantMatch.js";
+import { usePlant, PlantLinkView, balanceText, receivedText } from "./PlantLink.jsx";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -726,6 +727,7 @@ function PlannedExpensesView() {
 // ── COMMERCIAL & REPORTING VIEWS ──────────────────────────────────────────────
 
 function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, goTo, plant, fromTruck, setFromTruck }) {
+  const weightOf = name => (plant.data ? plant.m.accounts.find(a => sameFirm(a.name, name)) : null);
   const [busy, setBusy] = useState(false);
   const twice = useMemo(() => new Set(repeats(purchases, purchaseKey).flatMap(g => g.map(p => p.id))), [purchases]);
   const account = n => books.suppliers.find(x => normVendor(x.name) === normVendor(n)) || { paid: 0, due: 0, matched: false };
@@ -857,6 +859,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
               <div style={{ marginTop: 10, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <span style={{ fontSize: 11, color: "var(--text3)", fontFamily: "var(--mono)" }}>
                   Avg Rate: ₹{g.totalQtyMT > 0 ? (g.totalSpend / g.totalQtyMT).toFixed(0) : 0} / MT
+                  {weightOf(g.supplierName) && <span style={{ color: weightOf(g.supplierName).short ? "var(--red)" : "inherit" }}> · Weight, all invoices together: {balanceText(weightOf(g.supplierName))}</span>}
                 </span>
                 <button className="btn btn-ghost btn-sm" onClick={() => setExpandedSupplier(x => x === g.key ? null : g.key)}>
                   {expandedSupplier === g.key ? "Hide" : "View"} purchase orders ({g.pos.length})
@@ -885,7 +888,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
                           <td className="mono" style={{ fontSize: 11, color: "var(--text3)" }}>{p.date}</td>
                           <td className="mono">{p.invoiceNo || "—"}</td>
                           <td className="r mono">{fmtMT(p.quantityMT)}</td>
-                          {plant.data && <td style={{ fontSize: 12, color: plant.m.byPurchase[p.id]?.open ? "var(--red)" : "var(--text3)" }}>{plant.m.byPurchase[p.id] ? gapText(plant.m.byPurchase[p.id]) : "No truck matched"}</td>}
+                          {plant.data && <td style={{ fontSize: 12, color: plant.m.byPurchase[p.id] ? "var(--text2)" : "var(--text3)" }}>{plant.m.byPurchase[p.id] ? receivedText(plant.m.byPurchase[p.id]) : "No truck joined"}</td>}
                           <td className="r mono">₹{p.ratePerMT}</td>
                           <td className="r mono" style={{ fontWeight: 700, color: "var(--amber)" }}>{fmt(p.totalAmount)}</td>
                           <td className="r"><RowActions onEdit={() => openEdit(p)} onDelete={() => remove(p.id)} /></td>
@@ -2649,7 +2652,7 @@ function DashboardView({ plant, books, purchases, bankTxns, partnerCashbook, ven
     books.unnamed.length && [`${more(books.unnamed.length, "bank name is", "bank names are")} not labelled yet (${fmt(books.unnamedOut)} paid out)`, "bankstatement"],
     books.unmatchedSuppliers.length && [`No bank payment matched to ${books.unmatchedSuppliers.map(x => x.name).slice(0, 3).join(", ")}`, "purchases"],
     plant.data && plant.m.unbilled.length && [`${more(plant.m.unbilled.reduce((a, u) => a + u.trucks.length, 0), "quartz truck has", "quartz trucks have")} no purchase entered`, "plantlink"],
-    plant.data && plant.m.open.length && [`${more(plant.m.open.length, "quartz invoice is", "quartz invoices are")} short in weight, worth ${fmt(plant.m.left)}`, "plantlink"],
+    plant.data && plant.m.open.length && [`${more(plant.m.open.length, "quartz supplier is", "quartz suppliers are")} short in total weight, worth ${fmt(plant.m.left)}`, "plantlink"],
     plant.data && plant.noInvoice.length && [`${more(plant.noInvoice.length, "truck was", "trucks were")} sent out without a sales invoice here`, "plantlink"],
     plant.link && plant.error && ["The plant app is not answering", "plantlink"],
   ].filter(Boolean);

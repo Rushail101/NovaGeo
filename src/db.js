@@ -160,6 +160,11 @@ export async function savePurchase(data) {
 export async function savePurchaseWeight(id, { status, credit, note }) {
   return asPurchase(await q1(supabase.from('purchases').update({ weight_status: status, weight_credit: credit, weight_note: note }).eq('id', id).select('*, suppliers(name)').single()));
 }
+// Closes several invoices at once; the last one carries the credit the supplier gave
+export async function settleWeights(ids, lastId, { credit, note }) {
+  const rest = ids.filter(x => x !== lastId), done = rest.length ? await q1(supabase.from('purchases').update({ weight_status: 'settled' }).in('id', rest).select('*, suppliers(name)')) : [];
+  return [...done.map(asPurchase), await savePurchaseWeight(lastId, { status: 'settled', credit, note })];
+}
 export async function deletePurchase(id) { await must(supabase.from('purchases').delete().eq('id', id)); }
 
 export async function saveExpense(data) {
