@@ -12,7 +12,7 @@ import { ImportPreview, DoublesPanel, useDoubles } from "./BankImport.jsx";
 import { buildLedger, groupTxns, repeats, purchaseKey } from "./ledger.js";
 import { useStore } from "./finStore.js";
 import { sameFirm } from "./plantMatch.js";
-import { usePlant, PlantLinkView, balanceText, receivedText } from "./PlantLink.jsx";
+import { usePlant, PlantLinkView, balanceText, TruckList } from "./PlantLink.jsx";
 import { exportStatementPDF, exportVendorSummaryPDF, exportPlannedExpensesPDF } from "./pdfExport.js";
 import { useAuth, signOut, ROLE_LABELS, canWrite } from "./auth.jsx";
 import { UsersView, AuditView } from "./admin.jsx";
@@ -801,10 +801,10 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
     return Object.values(map).sort((a, b) => b.totalSpend - a.totalSpend);
   }, [purchases]);
 
-  const filteredGroups = supplierGroups.filter(g => {
-    if (!search) return true;
-    return g.supplierName.toLowerCase().includes(search.toLowerCase()) || g.pos.some(p => (p.invoiceNo || "").toLowerCase().includes(search.toLowerCase()));
-  });
+  // Searching a PO, invoice or truck number opens the supplier and leaves only the purchases that match
+  const plain = x => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, ""), word = plain(search);
+  const found = p => [p.poNo, p.invoiceNo, ...(plant.data && plant.m.byPurchase[p.id]?.trucks.map(t => t.vehicle) || [])].some(x => plain(x).includes(word));
+  const filteredGroups = supplierGroups.map(g => (!word || plain(g.supplierName).includes(word) ? g : { ...g, shown: g.pos.filter(found) })).filter(g => !g.shown || g.shown.length);
 
   const totalSpendAll = (purchases || []).reduce((s, p) => s + (+p.totalAmount || 0), 0);
   const totalQtyAll = (purchases || []).reduce((s, p) => s + (+p.quantityMT || 0), 0);
@@ -830,7 +830,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
       {books.unmatchedSuppliers.length > 0 && <div className="callout callout-blue" style={{ marginBottom: 12 }}>No bank payment is matched to <b>{books.unmatchedSuppliers.map(x => x.name).join(", ")}</b>. In Bank Statement, give their payments the same name and the balance works out here. <button className="btn btn-ghost btn-sm" onClick={() => goTo("bankstatement")}>Open Bank Statement</button></div>}
 
       <div className="filter-bar">
-        <SearchBar value={search} onChange={setSearch} placeholder="Search supplier or invoice #…" />
+        <SearchBar value={search} onChange={setSearch} placeholder="Search supplier, PO, invoice or truck…" />
         <button className="btn btn-ghost btn-sm" onClick={() => exportReport(rep.purchaseReport(purchases || [], books))}>⬇ Export Excel</button>
       </div>
 
@@ -866,7 +866,7 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
                 </button>
               </div>
 
-              {expandedSupplier === g.key && (
+              {(g.shown || expandedSupplier === g.key) && (
                 <div className="table-wrap" style={{ marginTop: 10 }}>
                   <table>
                     <thead>
@@ -875,20 +875,20 @@ function PurchasesView({ suppliers, purchases, setPurchases, bankTxns, books, go
                         <th>Date</th>
                         <th>Invoice #</th>
                         <th className="r">Qty (MT)</th>
-                        {plant.data && <th>Received at plant</th>}
+                        {plant.data && <th>Trucks received</th>}
                         <th className="r">Rate / MT</th>
                         <th className="r">Total Amount</th>
                         <th className="r">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {g.pos.sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(p => (
+                      {[...(g.shown || g.pos)].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(p => (
                         <tr key={p.id}>
                           <td className="mono" style={{ color: "var(--accent)" }}>{p.poNo}{twice.has(p.id) && <div><BadgeComponent type="red">Entered twice</BadgeComponent></div>}{p.bankTxnId != null && <div><BadgeComponent type="blue">Bank payment</BadgeComponent></div>}</td>
                           <td className="mono" style={{ fontSize: 11, color: "var(--text3)" }}>{p.date}</td>
                           <td className="mono">{p.invoiceNo || "—"}</td>
                           <td className="r mono">{fmtMT(p.quantityMT)}</td>
-                          {plant.data && <td style={{ fontSize: 12, color: plant.m.byPurchase[p.id] ? "var(--text2)" : "var(--text3)" }}>{plant.m.byPurchase[p.id] ? receivedText(plant.m.byPurchase[p.id]) : "No truck joined"}</td>}
+                          {plant.data && <td style={{ fontSize: 12, color: plant.m.byPurchase[p.id] ? "var(--text2)" : "var(--text3)" }}>{plant.m.byPurchase[p.id] ? <TruckList r={plant.m.byPurchase[p.id]} /> : "No truck joined"}</td>}
                           <td className="r mono">₹{p.ratePerMT}</td>
                           <td className="r mono" style={{ fontWeight: 700, color: "var(--amber)" }}>{fmt(p.totalAmount)}</td>
                           <td className="r"><RowActions onEdit={() => openEdit(p)} onDelete={() => remove(p.id)} /></td>

@@ -12,7 +12,9 @@ const plural = (n, a, b = a + "s") => `${n} ${n === 1 ? a : b}`;
 const tons = v => `${(v / 1000).toLocaleString("en-IN", { maximumFractionDigits: 2 })} t`;
 // One supplier's running weight account, in a sentence
 export const balanceText = a => (Math.abs(a.diff) < 1 ? "Even" : a.diff < 0 ? `${kg(-a.diff)} still to receive` : `${kg(a.diff)} more received than invoiced`);
-export const receivedText = r => `${kg(r.net)}${r.trucks.length > 1 ? `, ${r.trucks.length} trucks` : ""}`;
+// The trucks that came on one purchase, one line each, with their total when there are several
+export const TruckList = ({ r }) => <>{r.trucks.length > 1 && <div style={{ fontWeight: 600, whiteSpace: "nowrap" }}>{kg(r.net)}, {r.trucks.length} trucks</div>}
+  {[...r.trucks].sort((a, b) => a.date.localeCompare(b.date)).map(t => <div key={t.id} style={{ whiteSpace: "nowrap", marginTop: 2 }}><b>{t.vehicle}</b> {kg(t.net)}<div style={{ fontSize: 11, color: "var(--text3)" }}>{fmtDate(t.date)}</div></div>)}</>;
 const STATUS = { claimed: "Claimed from supplier", settled: "Settled", accepted: "Accepted, no claim" };
 
 // Loaded after the books, so a slow or missing connection never holds up the app
@@ -148,7 +150,7 @@ export function PlantLinkView({ plant, purchases, setPurchases, bankTxns, books,
             <div className="table-wrap"><table><thead><tr><th>Date</th><th>Supplier, invoice</th><th className="r">Invoice</th><th className="r">Received</th><th className="r">Credit</th><th>Status</th><th /></tr></thead>
               <tbody>{m.rows.map(r => <tr key={r.p.id}>
                 <td className="mono" style={{ fontSize: 11 }}>{fmtDate(r.p.date)}</td>
-                <td>{r.p.supplierName}<div style={{ fontSize: 11, color: "var(--text3)" }}>{r.p.invoiceNo || "no number"}, {r.trucks.map(t => t.vehicle).join(", ")}</div>{r.typo > 0 && <div style={{ fontSize: 11, color: "var(--amber)" }}>The plant typed {kg(r.typo)} from the invoice. Check which is right.</div>}</td>
+                <td>{r.p.supplierName}<div style={{ fontSize: 11, color: "var(--text3)" }}>{[r.p.poNo, r.p.invoiceNo || "no invoice number"].filter(Boolean).join(", ")}<br />{r.trucks.map(t => t.vehicle).join(", ")}</div>{r.typo > 0 && <div style={{ fontSize: 11, color: "var(--amber)" }}>The plant typed {kg(r.typo)} from the invoice. Check which is right.</div>}</td>
                 <td className="r mono">{kg(r.bill)}</td><td className="r mono">{kg(r.net)}</td>
                 <td className="r mono">{r.credit > 0 ? fmt(r.credit) : ""}</td>
                 <td>{r.p.weightStatus ? <Badge type={r.closed ? "green" : "amber"}>{STATUS[r.p.weightStatus]}</Badge> : <span style={{ fontSize: 12, color: "var(--text3)" }}>In the running account</span>}{r.p.weightNote && <div style={{ fontSize: 11, color: "var(--text3)" }}>{r.p.weightNote}</div>}</td>
